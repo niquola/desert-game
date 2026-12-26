@@ -350,22 +350,47 @@ async function makeFolk() {
     }
 }
 const SADDLE = [-.1, .8];
+// Everybody moves to the music: 84 beats a minute, the first beat at 0.154 s. With the sound off the count goes on by itself
+const BEAT = 60 / 84.05, BOLD = /^(xing|joansson|ettom|egland|charmaine|domyo|stripes|redhead|bluebald|hooded|cowboy|boy)$/;
+let count = 0;
+function keepTime(dt) {
+    count += dt / BEAT; if (!music.paused) { const d = (music.currentTime - .154) / BEAT - count; count += (d - Math.round(d)) * (1 - Math.exp(-5 * dt)); }
+    g.count = count;
+}
+function dance(f, i) {
+    const b = f.bones, bold = BOLD.test(f.name), own = i * .37 % 1, k = bold ? .85 + own * .3 : .45 + own * .2;
+    const p = (count + (own - .5) * .12) * Math.PI, side = Math.sin(p), down = .5 + .5 * Math.cos(p * 2), sway = side * k;   // a dip on every beat, left and right in turn
+    const rider_ = f.name === "horseman", part_ = Math.floor(count / 8 + i) % 4, up_ = f.up = near(f.up ?? 0, bold && part_ === 3 ? 1 : 0, 3, 1 / 60);
+    f.base ??= f.group.position.y;
+    const tilt = rider_ ? 0 : sway * (bold ? .11 : .05);
+    b.hips(0, bold ? sway * .16 : 0, tilt);
+    b.spine(down * .05 * k, f.turn * .18 - (bold ? sway * .22 : 0), -tilt * 1.7 + (rider_ ? sway * .05 : 0)); b.head(down * .13 * k - .03, f.turn * .75, sway * .09);
+    if (!rider_) {
+        const bend = bold ? .06 + .26 * down * k : 0;
+        for (const [s, q] of [["L", 1], ["R", -1]]) { const a = bold ? bend + Math.max(0, side * q) * .16 : 0; b["leg" + s](-a, 0, -tilt); b["shin" + s](a * 2, 0, 0); }
+        f.group.position.y = f.base - (bold ? f.h * .46 * (1 - Math.cos(bend)) : 0); if (!bold) f.group.scale.y = 1 - down * .012;
+    }
+    for (const [s, q] of [["L", 1], ["R", -1]]) {
+        const pump = side * q, low_ = bold ? -.25 - .4 * pump * k : -.08 * pump, bent = bold ? -1.15 - .3 * pump : -.12 - .1 * down;
+        b["arm" + s](low_ * (1 - up_) - (1.75 + .2 * pump) * up_, 0, q * ((bold ? .16 : .04) + .05 * down)); b["fore" + s](bent * (1 - up_) - (.75 + .3 * down) * up_, 0, 0);
+    }
+}
 function poseFolk(dt) {
+    keepTime(dt);
     const who = g.mode === "fly" || g.mode === "stand" ? g.pos : g.man;
     const c = camera.position, look = camera.getWorldDirection(V());
     for (const f of folk) {
         const cx = f.x - c.x, cy = f.y - c.y, cz = f.z - c.z, away = Math.hypot(cx, cy, cz);   // figures out of the picture are not drawn
         f.group.visible = away < 14 || away < 95 && cx * look.x + cy * look.y + cz * look.z > away * .35; if (!f.group.visible) continue;
-        const t = f.t += dt; if (f.name === "pink") { f.group.rotation.z = Math.sin(t * 1.3) * .035; f.group.scale.y = 1 + Math.sin(t * 2.1) * .012; continue; }
+        const t = f.t += dt; const side = Math.sin(count * Math.PI), dip = .5 + .5 * Math.cos(count * Math.PI * 2);
+        if (f.name === "pink") { f.group.rotation.z = side * .07; f.group.scale.y = 1 - dip * .035; continue; }
         if (f.name === "car") continue;
-        if (f.name === "worm") { f.group.rotation.z = Math.sin(t * 2.3) * .06; f.group.scale.y = 1 + Math.sin(t * 3.1) * .03; continue; }
+        if (f.name === "worm") { f.group.rotation.z = side * .13; f.group.scale.y = 1 - dip * .06; continue; }
         if (/runner/.test(f.name)) continue;
-        if (!f.bones) { f.group.scale.y = 1 + Math.sin(t * 1.6) * .006; continue; }
+        if (!f.bones) { f.group.scale.y = 1 - dip * .012; if (f.name === "ark") f.group.rotation.z = side * .035; continue; }
         const dx = who.x - f.x, dz = who.z - f.z, to = wrap(Math.atan2(dx, dz) - f.yaw), close = Math.hypot(dx, dz) < 9 && Math.abs(to) < 1.9;
         f.turn = near(f.turn, close ? Math.max(-1, Math.min(1, to)) : Math.sin(t * .37) * .35, 3, dt);
-        const breath = Math.sin(t * 1.5), b = f.bones, ride = f.name === "horseman" ? .3 : 1;
-        b.spine(breath * .012, f.turn * .18, Math.sin(t * .6) * .018); b.head(Math.sin(t * .8) * .04, f.turn * .75, 0);
-        for (const [k, s] of [["L", 1], ["R", -1]]) { b["arm" + k](Math.sin(t * .9 + s) * .05 * ride, 0, s * (.02 + breath * .015)); b["fore" + k](-.05 * ride + Math.sin(t * .7 + s) * .05 * ride, 0, 0); }
+        const b = f.bones; dance(f, folk.indexOf(f));
         if (f.name === "seller") { b.armR(-1.9 + Math.sin(t * 1.1) * .15, 0, -.25); b.foreR(-.5 + Math.sin(t * 4) * .22 * clamp(Math.sin(t * .5) * 3), 0, 0); }   // calls the customers
     }
 }
