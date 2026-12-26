@@ -33,6 +33,9 @@ bun build.ts      # writes game.html, one file that works offline
 - `house.py` builds the house in Blender from code.
 - The characters were drawn with Nano Banana and turned into 3D with Meshy. `models/*.py` make them lighter and
   give them simple skeletons in Blender. The raw Meshy files are not here, only the light versions.
+- The six women have Meshy skeletons and two Meshy library dances each. `models/dances.py` joins them,
+  `game/pack-women.sh` packs them; only the packed result is here, the raw files are too big.
+  The dances follow the beat of the track chosen on the start screen.
 - `game/pack.sh` compresses the models with gltfpack.
 - `game/game.js` is the game, `game/world.js` the light, sky and ink look, on three.js.
 - Music is from Suno, wind from ElevenLabs.

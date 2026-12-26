@@ -1,0 +1,74 @@
+{
+ "charmaine": [
+  {
+   "name": "Hip_Hop_Dance_1",
+   "beats": 4,
+   "first": 0.794
+  },
+  {
+   "name": "OMG_Groove",
+   "beats": 28,
+   "first": 0.812
+  }
+ ],
+ "egland": [
+  {
+   "name": "Hip_Hop_Dance_3",
+   "beats": 8,
+   "first": 0.122
+  },
+  {
+   "name": "Shake_It_Off_Dance",
+   "beats": 36,
+   "first": 0.733
+  }
+ ],
+ "azaelle": [
+  {
+   "name": "Happy_Sway_Standing",
+   "beats": 17,
+   "first": 0.474
+  },
+  {
+   "name": "Love_You_Pop_Dance",
+   "beats": 17,
+   "first": 0.768
+  }
+ ],
+ "wergan": [
+  {
+   "name": "You_Groove",
+   "beats": 25,
+   "first": 0.074
+  },
+  {
+   "name": "All_Night_Dance",
+   "beats": 14,
+   "first": 0.081
+  }
+ ],
+ "violet": [
+  {
+   "name": "Joyful_Dance_with_Hand_Sway",
+   "beats": 10,
+   "first": 0.109
+  },
+  {
+   "name": "Cherish_Pop_Dance",
+   "beats": 19,
+   "first": 0.375
+  }
+ ],
+ "woman": [
+  {
+   "name": "Not_Your_Mom",
+   "beats": 8,
+   "first": 0.458
+  },
+  {
+   "name": "Superlove_Pop_Dance",
+   "beats": 16,
+   "first": 0.229
+  }
+ ]
+}

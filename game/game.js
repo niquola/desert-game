@@ -1,4 +1,5 @@
 // Fly the white bird over the desert, land anywhere, get off and walk. World: world.js
+import DANCES from "./dances.json";
 import { T, B, clamp, ease, $, renderer, scene, camera, sun, toSun, toon, part, rnd, loadModel, unpack } from "./world.js";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 const V = (x, y, z) => new T.Vector3(x, y, z), UP = V(0, 1, 0), mix = (a, b, k) => a.clone().lerp(b, k);
@@ -336,6 +337,11 @@ function block(x, z, yaw, long, wide, top) {                     // makes a figu
 async function makeFolk() {
     const spots = JSON.parse($("spots").textContent), models = {};
     for (const [name, x, y, z, yaw, tall] of spots) {
+        if (DANCES[name]) {
+            const { scene: root, animations } = await unpack(name + "-model"), box = new T.Box3().setFromObject(root, true), inner = new T.Group();
+            inner.scale.setScalar(1 / (box.max.y - box.min.y)); inner.position.y = -box.min.y * inner.scale.y; inner.add(root); const holder = new T.Group(); holder.add(inner);   // one unit tall, feet at zero
+            const f = { name, root: holder, bones: null, yaw, h: TALL[name] ?? tall, x, y: z, z: -y, t: 0, turn: 0 }; folk.push(f); makeDancer(f, animations); continue;
+        }
         const file = FILE[name] ?? name, twin = name === "roof-hood2" || name === "runner2", model = twin ? (await unpack(file + "-model")).scene : (models[file] ??= (await unpack(file + "-model", file === "roof-hood" || file === "runner")).scene), h = TALL[name] ?? tall, root = !twin && LONG.test(name) && models[file + "used"] ? model.clone() : model; models[file + "used"] = true;
         const names = []; root.traverse(o => { if (o.isBone) names.push(o.name); }); const bones = names.length ? joints(root, names) : null;
         folk.push({ name, root, bones, yaw, h, x, y: z, z: -y, t: folk.length * 1.7, turn: 0 });
@@ -354,29 +360,21 @@ async function makeFolk() {
 }
 const SADDLE = [-.1, .8];
 // Everybody moves to the music: the beat comes from the chosen track. With the sound off the count goes on by itself
-const BOLD = /^(xing|joansson|ettom|egland|charmaine|domyo|stripes|redhead|bluebald|hooded|cowboy|boy)$/;
 let count = 0;
 function keepTime(dt) {
-    count += dt / song.beat; if (!music.paused) { const d = (music.currentTime - song.first) / song.beat - count; count += (d - Math.round(d)) * (1 - Math.exp(-5 * dt)); }
+    count += dt / song.beat; if (!music.paused) { const d = (music.currentTime - song.first) / song.beat - count; count += (d - Math.round(d)) * (1 - Math.exp(-20 * dt)); }
     g.count = count;
 }
-function dance(f, i) {
-    const b = f.bones, bold = BOLD.test(f.name), own = i * .37 % 1, k = bold ? .85 + own * .3 : .45 + own * .2;
-    const p = (count + (own - .5) * .12) * Math.PI, side = Math.sin(p), down = .5 + .5 * Math.cos(p * 2), sway = side * k;   // a dip on every beat, left and right in turn
-    const rider_ = f.name === "horseman", part_ = Math.floor(count / 8 + i) % 4, up_ = f.up = near(f.up ?? 0, bold && part_ === 3 ? 1 : 0, 3, 1 / 60);
-    f.base ??= f.group.position.y;
-    const tilt = rider_ ? 0 : sway * (bold ? .11 : .05);
-    b.hips(0, bold ? sway * .16 : 0, tilt);
-    b.spine(down * .05 * k, f.turn * .18 - (bold ? sway * .22 : 0), -tilt * 1.7 + (rider_ ? sway * .05 : 0)); b.head(down * .13 * k - .03, f.turn * .75, sway * .09);
-    if (!rider_) {
-        const bend = bold ? .06 + .26 * down * k : 0;
-        for (const [s, q] of [["L", 1], ["R", -1]]) { const a = bold ? bend + Math.max(0, side * q) * .16 : 0; b["leg" + s](-a, 0, -tilt); b["shin" + s](a * 2, 0, 0); }
-        f.group.position.y = f.base - (bold ? f.h * .46 * (1 - Math.cos(bend)) : 0); if (!bold) f.group.scale.y = 1 - down * .012;
-    }
-    for (const [s, q] of [["L", 1], ["R", -1]]) {
-        const pump = side * q, low_ = bold ? -.25 - .4 * pump * k : -.08 * pump, bent = bold ? -1.15 - .3 * pump : -.12 - .1 * down;
-        b["arm" + s](low_ * (1 - up_) - (1.75 + .2 * pump) * up_, 0, q * ((bold ? .16 : .04) + .05 * down)); b["fore" + s](bent * (1 - up_) - (.75 + .3 * down) * up_, 0, 0);
-    }
+// The women dance: a Meshy skeleton with two clips each, played by the beat of the music and swapped every 32 beats
+function makeDancer(f, clips) {
+    const mixer = new T.AnimationMixer(f.root), own = folk.indexOf(f) * 7 % 32;
+    const acts = DANCES[f.name].map(d => { const c = clips.find(c => c.name === d.name), a = mixer.clipAction(c); a.play(); return { ...d, a, secs: c.duration, w: 0 }; });
+    let first = true;
+    f.dance = dt => {
+        const now = Math.floor((count + own) / 32) & 1;
+        acts.forEach((d, i) => { d.w = first ? +(i === now) : near(d.w, +(i === now), 4, dt); d.a.setEffectiveWeight(d.w); const u = (count + d.first) / d.beats; d.a.time = (u - Math.floor(u)) * d.secs; });
+        first = false; mixer.update(0);
+    };
 }
 function poseFolk(dt) {
     keepTime(dt);
@@ -385,15 +383,19 @@ function poseFolk(dt) {
     for (const f of folk) {
         const cx = f.x - c.x, cy = f.y - c.y, cz = f.z - c.z, away = Math.hypot(cx, cy, cz);   // figures out of the picture are not drawn
         f.group.visible = away < 14 || away < 95 && cx * look.x + cy * look.y + cz * look.z > away * .35; if (!f.group.visible) continue;
-        const t = f.t += dt; const side = Math.sin(count * Math.PI), dip = .5 + .5 * Math.cos(count * Math.PI * 2);
-        if (f.name === "pink") { f.group.rotation.z = side * .07; f.group.scale.y = 1 - dip * .035; continue; }
+        const t = f.t += dt; 
+        if (f.name === "pink") { f.group.rotation.z = Math.sin(t * 1.3) * .035; f.group.scale.y = 1 + Math.sin(t * 2.1) * .012; continue; }
         if (f.name === "car") continue;
-        if (f.name === "worm") { f.group.rotation.z = side * .13; f.group.scale.y = 1 - dip * .06; continue; }
+        if (f.name === "worm") { f.group.rotation.z = Math.sin(t * 2.3) * .06; f.group.scale.y = 1 + Math.sin(t * 3.1) * .03; continue; }
         if (/runner/.test(f.name)) continue;
-        if (!f.bones) { f.group.scale.y = 1 - dip * .012; if (f.name === "ark") f.group.rotation.z = side * .035; continue; }
+        if (f.dance) { f.dance(dt); continue; }
+        if (!f.bones) { f.group.scale.y = 1 + Math.sin(t * 1.6) * .006; continue; }
         const dx = who.x - f.x, dz = who.z - f.z, to = wrap(Math.atan2(dx, dz) - f.yaw), close = Math.hypot(dx, dz) < 9 && Math.abs(to) < 1.9;
         f.turn = near(f.turn, close ? Math.max(-1, Math.min(1, to)) : Math.sin(t * .37) * .35, 3, dt);
-        const b = f.bones; dance(f, folk.indexOf(f));
+        const breath = Math.sin(t * 1.5), b = f.bones, ride = f.name === "horseman" ? .3 : 1;
+        b.spine(breath * .012, f.turn * .18, Math.sin(t * .6) * .018); b.head(.02 + Math.cos(count * Math.PI * 2) * .07, f.turn * .75, Math.sin(count * Math.PI) * .05);   // the men only nod to the beat
+       
+        for (const [k, s] of [["L", 1], ["R", -1]]) { b["arm" + k](Math.sin(t * .9 + s) * .05 * ride, 0, s * (.02 + breath * .015)); b["fore" + k](-.05 * ride + Math.sin(t * .7 + s) * .05 * ride, 0, 0); }
         if (f.name === "seller") { b.armR(-1.9 + Math.sin(t * 1.1) * .15, 0, -.25); b.foreR(-.5 + Math.sin(t * 4) * .22 * clamp(Math.sin(t * .5) * 3), 0, 0); }   // calls the customers
     }
 }
