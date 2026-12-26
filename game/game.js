@@ -78,7 +78,10 @@ let audio; function chime(all) {
 // Sound: the higher you are, the quieter the music and the louder the wind. All levels go through Web Audio, iPad ignores audio.volume
 const bytes = n => Uint8Array.from(atob($(n + "-data").textContent), c => c.charCodeAt(0));
 const music = new Audio(); music.loop = true; let soundOn = true, levels = null;
-music.src = URL.createObjectURL(new Blob([bytes("music")], { type: "audio/mp4" }));
+// The track is chosen on the start screen; beat is the length of one beat, first is the time of the first one, in seconds
+const TRACKS = { reka: { beat: 60 / 90.01, first: .54 }, flight: { beat: 60 / 84.05, first: .154 } }; let song;
+function pickTrack(n) { song = TRACKS[n]; URL.revokeObjectURL(music.src); music.src = URL.createObjectURL(new Blob([bytes(n)], { type: "audio/mp4" })); }
+pickTrack(document.querySelector("#tracks :checked").value); $("tracks").onchange = e => pickTrack(e.target.value);
 async function windLoop(n, gain) {
     const src = await audio.decodeAudioData(bytes(n).buffer), rate = src.sampleRate, d = src.getChannelData(0), cut = Math.round(rate * .1), fade = Math.round(rate * 1.5);
     const len = d.length - cut * 2 - fade, buf = audio.createBuffer(1, len, rate), o = buf.getChannelData(0);
@@ -105,7 +108,7 @@ addEventListener("visibilitychange", playSound); $("sound").onclick = () => { to
 // Input by key position, so the Russian layout works too
 const keys = new Set(), on = (...c) => c.some(k => keys.has(k)); let tapE = false, tapSpace = false, drag = null, dragged = 0, dragId = null;
 addEventListener("keydown", e => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || !g.playing) return;
     if (/^(Arrow|Space|Key[WASDERM]|Shift)/.test(e.code)) e.preventDefault(); else return;
     if (!e.repeat) press(e.code); touch = false;
 });
@@ -350,11 +353,11 @@ async function makeFolk() {
     }
 }
 const SADDLE = [-.1, .8];
-// Everybody moves to the music: 84 beats a minute, the first beat at 0.154 s. With the sound off the count goes on by itself
-const BEAT = 60 / 84.05, BOLD = /^(xing|joansson|ettom|egland|charmaine|domyo|stripes|redhead|bluebald|hooded|cowboy|boy)$/;
+// Everybody moves to the music: the beat comes from the chosen track. With the sound off the count goes on by itself
+const BOLD = /^(xing|joansson|ettom|egland|charmaine|domyo|stripes|redhead|bluebald|hooded|cowboy|boy)$/;
 let count = 0;
 function keepTime(dt) {
-    count += dt / BEAT; if (!music.paused) { const d = (music.currentTime - .154) / BEAT - count; count += (d - Math.round(d)) * (1 - Math.exp(-5 * dt)); }
+    count += dt / song.beat; if (!music.paused) { const d = (music.currentTime - song.first) / song.beat - count; count += (d - Math.round(d)) * (1 - Math.exp(-5 * dt)); }
     g.count = count;
 }
 function dance(f, i) {
@@ -507,6 +510,6 @@ async function start() {
 }
 g.dev = { renderer, sun, step, scene, camera };
 g.info = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles });
-g.folk = folk; g.parrot = () => parrot.group.position; g.music = music; g.mix = () => levels && { ctx: audio.state, height: +g.height.toFixed(2), music: +levels.music.gain.value.toFixed(2), wind: +levels.wind.gain.value.toFixed(2), desert: +levels.desert.gain.value.toFixed(2) };
+g.folk = folk; g.parrot = () => parrot.group.position; g.music = music; g.song = () => song; g.mix = () => levels && { ctx: audio.state, height: +g.height.toFixed(2), music: +levels.music.gain.value.toFixed(2), wind: +levels.wind.gain.value.toFixed(2), desert: +levels.desert.gain.value.toFixed(2) };
 g.low = (x, z, r = 0) => floor(low, x, z, r); g.floor = (x, z) => floor(high, x, z, 0);
 start().catch(e => { $("go").textContent = "Could not start: " + e.message; console.error(e); });
