@@ -96,7 +96,7 @@ function mixSound() {
     for (const [n, v] of [["music", 1 - .85 * k], ["wind", Math.pow(k, .8)], ["desert", 1 - .7 * k]]) levels[n].gain.setTargetAtTime(v, audio.currentTime, .4);
 }
 function playSound() {
-    $("sound").textContent = soundOn ? "Звук: вкл" : "Звук: выкл"; $("sound").setAttribute("aria-pressed", soundOn);
+    $("sound").textContent = soundOn ? "Sound: on" : "Sound: off"; $("sound").setAttribute("aria-pressed", soundOn);
     if (soundOn && g.playing && !document.hidden) { startSound(); audio.resume(); music.play().catch(e => console.warn("music", e.message)); } else { music.pause(); audio?.suspend(); }
 }
 function toggleSound() { soundOn = !soundOn; playSound(); }
@@ -135,8 +135,8 @@ function buttons() {
     const show = TOUCH && g.playing; for (const n of ["stick", "pad", "again"]) $(n).hidden = !show; if (!show) return;
     const set = (n, text) => { const b = $(n); if (b.textContent !== text) b.textContent = text; if (b.hidden !== !text) { b.hidden = !text; if (!text) keys.delete(b.dataset.key); } };
     const near_ = g.mode === "walk" && g.man.distanceTo(g.pos) < 3.6;
-    set("b-main", g.mode === "fly" ? "Быстрее" : g.mode === "stand" ? "Взлететь" : g.mode === "walk" ? "Прыжок" : "");
-    set("b-slow", g.mode === "fly" ? "Садиться" : ""); set("b-e", g.mode === "stand" ? "Слезть" : near_ ? "На птицу" : "");
+    set("b-main", g.mode === "fly" ? "Faster" : g.mode === "stand" ? "Take off" : g.mode === "walk" ? "Jump" : "");
+    set("b-slow", g.mode === "fly" ? "Land" : ""); set("b-e", g.mode === "stand" ? "Get off" : near_ ? "Get on" : "");
 }
 addEventListener("keyup", e => keys.delete(e.code)); addEventListener("blur", () => keys.clear());
 const el = renderer.domElement;
@@ -158,7 +158,7 @@ function fly(dt) {
     const ix = -right(), iy = up();
     const fast = on("Space"), slow = on("ShiftLeft", "ShiftRight"); g.power = Math.max(0, g.power - dt);
     let want = ix * (slow ? 1.9 : 1.45);
-    if (Math.hypot(g.pos.x, g.pos.z) > LIMIT) { const home = wrap(Math.atan2(-g.pos.x, -g.pos.z) - g.yaw); if (Math.abs(home) > .5) want = Math.sign(home) * 1.6; say("Дальше только пустыня, птица разворачивается"); }
+    if (Math.hypot(g.pos.x, g.pos.z) > LIMIT) { const home = wrap(Math.atan2(-g.pos.x, -g.pos.z) - g.yaw); if (Math.abs(home) > .5) want = Math.sign(home) * 1.6; say("Nothing but desert out there, the bird turns back"); }
     g.turn = near(g.turn, want, 3.5, dt); g.yaw += g.turn * dt;
     let climb = g.power > 0 ? .5 : iy * .7; if (slow && iy <= 0) climb = -.3; if (g.pos.y > TOP) climb = Math.min(climb, -.1);
     g.pitch = near(g.pitch, climb, 2.8, dt); g.speed = near(g.speed, (slow ? 4.5 : fast ? 18 : 10) - g.pitch * 5, slow ? 2 : 1.3, dt);
@@ -191,10 +191,29 @@ function stand(dt) {
     if (tapSpace || on("ArrowUp", "KeyW")) { g.mode = "fly"; g.speed = 6; g.power = .9; g.pos.y += .1; puff(g.pos); }
     else if (tapE) {
         const spot = [1, -1].map(s => g.pos.clone().addScaledVector(left(), s * 1.25).addScaledVector(fwd(), .4)).find(p => { p.y = manFloor(p.x, p.z, g.pos.y - STAND); return Math.abs(p.y - (g.pos.y - STAND)) < .8; });
-        if (spot) { g.mode = "off"; g.k = 0; g.man.copy(spot); g.manYaw = g.yaw; g.vy = 0; } else say("Здесь не слезть, рядом нет места");
+        if (spot) { g.mode = "off"; g.k = 0; g.man.copy(spot); g.manYaw = g.yaw; g.vy = 0; } else say("No room to get off here");
     }
 }
-const manFloor = (x, z, y) => floor(y > 1.9 ? high : low, x, z, .22);
+// Inside the house (same numbers as "inside" in house.py; here y is Blender's y = -z). Places to stand: x0, x1, y0, y1, height at x0, height at x1
+const FLOORS = [[4.42, 5.5, -.75, .8, .06, .06], [4.1, 7.2, .7, 2.95, .04, .04], [4.1, 4.5, 2.9, 3.95, .04, .04], [4.45, 7.5, 3.3, 3.95, .06, 3.6],
+    [4.1, 7.2, .7, 2.95, 3.6, 3.6], [4.1, 4.5, 2.9, 3.95, 3.6, 3.6], [7.2, 7.55, 2.2, 3.95, 3.6, 3.6], [4.45, 7.6, 3.3, 3.95, 3.6, 7.65],
+    [2.6, 4.15, 1.42, 1.98, 3.75, 3.6], [.75, 2.75, .65, 3.7, 3.75, 3.75], [7.3, 7.9, 2.85, 4.2, 7.65, 7.65], [2.65, 4.0, 1.95, 2.45, 7.2, 7.65],
+    [3.75, 7.95, .2, 3.0, 7.65, 7.65], [.55, 3.05, .55, 4.0, 7.2, 7.2]];                                              // rear roof, terrace under the canopy
+const THINGS = [[6.16, 7.08, .72, 2.58, .04], [5.7, 6.5, .4, 1.05, .04], [4.6, 6.45, .4, 1.3, 3.6], [1.6, 2.6, 2.15, 3.15, 7.2], [5.6, 6.9, .3, 1.1, 7.65], [3.75, 4.3, .2, .8, 7.65], [4.7, 5.3, .2, .75, 7.65]];                      // counter, stool, bed, tea table, people and pots on the roof
+const AIR = [[4.15, 7.3, .65, 4.0, .15, 3.2], [4.1, 7.3, .65, 3.05, 3.75, 7.1], [7.2, 7.6, 2.15, 3.2, 3.75, 7.1], [4.5, 7.6, 3.1, 4.05, .1, 9], [3.95, 4.5, 3.05, 4.05, 3.7, 7.2], [4.25, 5.65, -.5, .6, .1, 3.1], [3, 4, 1.3, 2.1, 3.8, 5.8], [-.5, 3, .5, 3.85, 3.85, 6.7]];   // where the camera may be
+const inHouse = (x, y) => x > 0 && x < 8.1 && y > 0 && y < 4.55, indoors = p => inHouse(p.x, -p.z) && p.y < 6.9;
+function manFloor(x, z, h) {
+    const y = -z; let best = -1;
+    for (const [x0, x1, y0, y1, a, b] of FLOORS) { if (x < x0 || x > x1 || y < y0 || y > y1) continue; const f = a + (b - a) * (x - x0) / (x1 - x0); if (f < h + .45 && f > best) best = f; }
+    if (h > 6.9 && best < h - 1.5) best = -1;                          // on the roof: the rooms below do not count
+    if (best >= 0) {
+        if (THINGS.some(t => x > t[0] && x < t[1] && y > t[2] && y < t[3] && Math.abs(t[4] - best) < .3)) return Infinity;
+        return folk.some(f => Math.abs(f.y - best) < .6 && inHouse(f.x, -f.z) && Math.hypot(f.x - x, f.z - z) < .42) ? Infinity : best;
+    }
+    if (inHouse(x, y) && h < 6.9) return Infinity;                      // a wall
+    return floor(h > 1.9 ? high : low, x, z, .22);
+}
+const wall = p => p.x > -.7 && p.x < 8.1 && -p.z > -.7 && -p.z < 5.3 && p.y > 8 && p.y < 9.4 ? false : inHouse(p.x, -p.z) && p.y < 7.3 ? !AIR.some(a => p.x > a[0] && p.x < a[1] && -p.z > a[2] && -p.z < a[3] && p.y > a[4] && p.y < a[5]) : at(high, p.x, p.z) > p.y - .2;
 function walk(dt) {
     const ix = right(), iy = up();
     const go = ix || iy, want = g.camYaw - Math.atan2(ix, iy || 0), push = Math.hypot(stick.x, stick.y), v = !go ? 0 : on("ShiftLeft", "ShiftRight") || push > .9 ? 6.5 : push ? Math.max(1.2, push * 3.4) : 2.7; g.walk = near(g.walk, v, 10, dt);
@@ -202,10 +221,10 @@ function walk(dt) {
     const d = g.walk * dt, free = (x, z) => manFloor(x, z, g.man.y) - g.man.y < .45 && Math.hypot(x, z) < LIMIT + 8 && !archHit(V(x, g.man.y + 1, z), .3);
     const x = g.man.x + Math.sin(g.manYaw) * d, z = g.man.z + Math.cos(g.manYaw) * d;
     if (free(x, z)) { g.man.x = x; g.man.z = z; } else if (free(x, g.man.z)) g.man.x = x; else if (free(g.man.x, z)) g.man.z = z; else g.walk = 0;
-    g.step += d; const h = manFloor(g.man.x, g.man.z, g.man.y);
+    g.step += d; let h = manFloor(g.man.x, g.man.z, g.man.y); if (h === Infinity) h = g.man.y;
     if (tapSpace && !g.air) { g.vy = 5; g.air = true; }
     g.vy -= 13 * dt; g.man.y += g.vy * dt; if (g.man.y <= h) { g.man.y = h; g.vy = 0; g.air = false; } else if (g.man.y - h > .3) g.air = true; else if (g.vy <= 0) { g.man.y = h; g.vy = 0; g.air = false; }
-    if (tapE) { if (g.man.distanceTo(g.pos) < 3.6) { g.mode = "on"; g.k = 1; } else say("Птица далеко, подойди к ней"); }
+    if (tapE) { if (g.man.distanceTo(g.pos) < 3.6) { g.mode = "on"; g.k = 1; } else say("The bird is too far, walk up to it"); }
 }
 
 // Characters from Meshy: toon colours plus an ink outline that follows the bones
@@ -281,7 +300,7 @@ function poseBird(dt) {
 }
 const SEAT = V(0, -.34, .02);                                   // where the rider's feet level is while his hips are in the saddle
 function makeRider({ scene: model, animations }) {
-    const man = new T.Group(); cape = joints(model, ["cape1", "cape2", "cape3"]); man.add(dress(model, .011)); scene.add(man);
+    const man = new T.Group(); cape = joints(model, ["cape1", "cape2", "cape3"]); man.add(dress(model, .011)); scene.add(man); man.name = "hero";
     const mixer = new T.AnimationMixer(model), act = {}, w = { ride: 1, idle: 0, walking: 0, running: 0 }; let wind = 0;
     for (const n of Object.keys(w)) { act[n] = mixer.clipAction(animations.find(c => c.name === n)); act[n].play(); }
     return dt => {
@@ -350,15 +369,31 @@ function poseFolk(dt) {
         if (f.name === "seller") { b.armR(-1.9 + Math.sin(t * 1.1) * .15, 0, -.25); b.foreR(-.5 + Math.sin(t * 4) * .22 * clamp(Math.sin(t * .5) * 3), 0, 0); }   // calls the customers
     }
 }
+// The robot parrot circles the house, flaps in bursts and trails its two rods
+let parrot;
+async function makeParrot() {
+    const root = (await unpack("parrot-model")).scene, names = []; root.traverse(o => { if (o.isBone) names.push(o.name); });
+    const bones = joints(root, names), group = new T.Group(); root.scale.multiplyScalar(2.2); root.position.y -= 1.2; group.add(dress(root, .014)); scene.add(group); parrot = { group, bones, t: 0, beat: 0, flap: 1 };
+}
+const parrotAt = t => V(4 + Math.cos(t) * (12.5 + Math.sin(t * 2.3)), 8.2 + Math.sin(t * 1.7) * 1.8, -2.2 + Math.sin(t) * (10 + Math.sin(t * 1.9)));
+function poseParrot(dt) {
+    const p = parrot, b = p.bones; p.t += dt * .42; const a = parrotAt(p.t), d = parrotAt(p.t + .02).sub(a);
+    p.group.position.copy(a); p.group.rotation.set(-Math.atan2(d.y, Math.hypot(d.x, d.z)) * .7 + .25, Math.atan2(d.x, d.z), .28, "YXZ");
+    p.flap = near(p.flap, d.y > 0 || Math.sin(p.t * 5) > .2 ? 1 : .15, 3, dt); p.beat += dt * (6 + 8 * p.flap);
+    const w = Math.sin(p.beat) * (.15 + .6 * p.flap), v = Math.sin(p.beat - .9) * (.1 + .4 * p.flap);
+    b.wing1L(0, 0, w); b.wing1R(0, 0, -w); b.wing2L(0, 0, v); b.wing2R(0, 0, -v);
+    b.head(-.2, Math.sin(p.t * 3.1) * .5, Math.sin(p.t * 7) * .12);
+    const sway = Math.sin(p.beat * .5) * .06; b.rodL(1.1 + sway, 0, 0); b.rodR(1.1 - sway, 0, 0);
+}
 const look = V(); let fov = 55;
 function film(dt, snap) {
     const onFoot = g.mode === "walk" || g.mode === "off", goal = onFoot ? g.man.clone().setY(g.man.y + 1.3) : g.pos.clone().setY(g.pos.y + 1.1); dragged = Math.max(0, drag ? 1.2 : dragged - dt);
     if (!onFoot && !dragged) { g.camYaw += wrap(g.yaw - g.camYaw) * (1 - Math.exp(-2.6 * dt)); g.camPitch = near(g.camPitch, .22 - g.pitch * .45, 2, dt); }
     look.lerp(goal, snap ? 1 : 1 - Math.exp(-14 * dt));
-    const back = V(-Math.sin(g.camYaw) * Math.cos(g.camPitch), Math.sin(g.camPitch), -Math.cos(g.camYaw) * Math.cos(g.camPitch)); let far = onFoot ? 5 : 8.5; const min = 2.6;
-    for (let d = min; d < far; d += .3) { const p = look.clone().addScaledVector(back, d); if (at(high, p.x, p.z) > p.y - .2 || archHit(p, .5)) { far = Math.max(min, d - .3); break; } }
-    g.camDist = snap ? far : near(g.camDist, far, far < g.camDist ? 14 : 2.5, dt); camera.position.copy(look).addScaledVector(back, g.camDist); camera.position.y = Math.max(.35, camera.position.y); camera.lookAt(look);
-    fov = near(fov, 52 + clamp((g.speed - 9) / 9) * 14, 3, dt); camera.fov = fov; camera.updateProjectionMatrix();
+    const back = V(-Math.sin(g.camYaw) * Math.cos(g.camPitch), Math.sin(g.camPitch), -Math.cos(g.camYaw) * Math.cos(g.camPitch)); const home = onFoot && indoors(g.man); let far = home ? 3.4 : onFoot ? 5 : 8.5; const min = home ? .2 : onFoot ? 1.4 : 2.6;
+    for (let d = min; d < far; d += home ? .1 : .3) { const p = look.clone().addScaledVector(back, d); if ((onFoot ? wall(p) : at(high, p.x, p.z) > p.y - .2) || archHit(p, .5)) { far = Math.max(min, d - (home ? .2 : .3)); break; } }
+    g.camDist = snap || home && far < g.camDist ? far : near(g.camDist, far, far < g.camDist ? 14 : 2.5, dt); camera.position.copy(look).addScaledVector(back, g.camDist); (film.hero ??= scene.getObjectByName("hero")).visible = !home || g.camDist > .9; camera.position.y = Math.max(.35, camera.position.y); camera.lookAt(look);
+    fov = near(fov, (home ? 68 : 52) + clamp((g.speed - 9) / 9) * 14, 3, dt); camera.fov = fov; camera.updateProjectionMatrix();
     const s = onFoot ? g.man : g.pos, q = 2; sun.target.position.set(Math.round(s.x / q) * q, 0, Math.round(s.z / q) * q); sun.position.copy(toSun).multiplyScalar(60).add(sun.target.position); sun.target.updateMatrixWorld();
 }
 const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`, put = (id, s) => { if ($(id).textContent !== s) $(id).textContent = s; };
@@ -366,11 +401,11 @@ function goals(dt) {
     if (g.got < RINGS.length) g.time += dt; let best = null, bd = 1e9; const me = g.mode === "walk" ? g.man : g.pos;
     for (const r of rings) {
         if (!r.visible) continue; if (r.userData.t) { r.userData.t += dt; r.scale.setScalar(1 + r.userData.t * 1.5); r.rotation.y += dt * 9; if (r.userData.t > .45) r.visible = false; continue; }
-        const d = r.position.distanceTo(me); if (d < 2.5) { r.userData.t = .001; g.got++; chime(g.got === RINGS.length); if (g.got === RINGS.length) say(`Все кольца собраны за ${clock(g.time)}! Летай сколько хочешь${touch ? "" : ", R — заново"}`, 12); } else if (d < bd) { bd = d; best = r; }
+        const d = r.position.distanceTo(me); if (d < 2.5) { r.userData.t = .001; g.got++; chime(g.got === RINGS.length); if (g.got === RINGS.length) say(`All rings collected in ${clock(g.time)}! Fly as long as you like${touch ? "" : ", R to start again"}`, 12); } else if (d < bd) { bd = d; best = r; }
     }
     arrow.visible = !!best && g.mode !== "walk" && bd > 9; if (arrow.visible) { arrow.position.copy(g.pos).add(V(0, 2.9, 0)); arrow.quaternion.setFromUnitVectors(UP, best.position.clone().sub(arrow.position).normalize()); }
-    put("score", `Кольца ${g.got} из ${RINGS.length} · ${clock(g.time)}`); g.noteT -= dt;
-    put("hint", g.noteT > 0 ? g.note : touch ? (g.time > 25 ? "" : g.mode === "fly" ? "Джойстик — лететь · палец по экрану — осмотреться" : g.mode === "walk" ? "Джойстик — идти, до края — бежать" : "") : g.mode === "stand" ? "Пробел — взлететь · E — слезть" : g.mode === "walk" ? (g.man.distanceTo(g.pos) < 3.6 ? "E — залезть на птицу" : "Стрелки — идти · Shift — бегом · Пробел — прыжок") : g.time < 25 ? "Стрелки — лететь · Пробел — быстрее · Shift — садиться" : "");
+    put("score", `Rings ${g.got} of ${RINGS.length} · ${clock(g.time)}`); g.noteT -= dt;
+    put("hint", g.noteT > 0 ? g.note : touch ? (g.time > 25 ? "" : g.mode === "fly" ? "Stick: fly · drag the screen: look around" : g.mode === "walk" ? "Stick: walk, push to the edge to run" : "") : g.mode === "stand" ? "Space: take off · E: get off" : g.mode === "walk" ? (g.man.distanceTo(g.pos) < 3.6 ? "E: get on the bird" : "Arrows: walk · Shift: run · Space: jump") : g.time < 25 ? "Arrows: fly · Space: faster · Shift: land" : "");
     $("hint").hidden = !$("hint").textContent;
 }
 function step(dt) {
@@ -379,7 +414,7 @@ function step(dt) {
         else { g.k += (g.mode === "off" ? dt : -dt) / .9; if (g.k >= 1 && g.mode === "off") { g.mode = "walk"; g.walk = 0; g.air = false; } if (g.k <= 0 && g.mode === "on") { g.mode = "stand"; g.speed = 0; } }
         goals(dt); mixSound();
     }
-    tapE = tapSpace = false; buttons(); poseBird(dt); rider(dt); poseReins(); poseFolk(dt); film(dt);
+    tapE = tapSpace = false; buttons(); poseBird(dt); rider(dt); poseReins(); poseFolk(dt); poseParrot(dt); film(dt);
 }
 if (TOUCH) { renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); sun.shadow.mapSize.set(2048, 2048); }   // a tablet has less power
 function size() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; } addEventListener("resize", size); size();
@@ -398,14 +433,14 @@ async function start() {
     for (let i = 0; i < 12; i++) { const m = part(new T.SphereGeometry(1, 14, 10), new T.MeshBasicMaterial({ color: "#fff4f2", transparent: true, opacity: .8 }), 0); m.castShadow = false; puffs.push(m); }
     MESA.forEach(m => mesa(...m)); ARCH.forEach(a => arch(...a));
     for (let i = 0; i < 260; i++) { const a = rnd(0, 6.283), d = rnd(30, 135), s = rnd(.12, .6), m = part(new T.SphereGeometry(s, 12, 8), toon(["#f7e6e6", "#e6b8b8", "#b9c0dc"][i % 3]), .025, land); m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d); m.scale.y = .7; }
-    await makeFolk(); land.add(root); weld();
+    await makeFolk(); await makeParrot(); land.add(root); weld();
     arrow = part(new T.ConeGeometry(.16, .6, 12), gold, .025); arrow.castShadow = false;
     Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, far: 140 }); sun.shadow.camera.updateProjectionMatrix();
-    reset(); poseBird(.01); film(0, true); $("go").disabled = false; $("go").textContent = "Лететь"; requestAnimationFrame(tick);
+    reset(); poseBird(.01); film(0, true); $("go").disabled = false; $("go").textContent = "Fly"; requestAnimationFrame(tick);
     $("go").onclick = () => { $("menu").hidden = true; $("score").hidden = $("hint").hidden = false; g.playing = true; $("sound").hidden = false; try { playSound(); } catch (e) { console.warn("sound", e.message); } keys.clear(); $("go").blur(); window.focus(); };
 }
 g.dev = { renderer, sun, step, scene, camera };
 g.info = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles });
-g.folk = folk; g.music = music; g.mix = () => levels && { ctx: audio.state, height: +g.height.toFixed(2), music: +levels.music.gain.value.toFixed(2), wind: +levels.wind.gain.value.toFixed(2), desert: +levels.desert.gain.value.toFixed(2) };
+g.folk = folk; g.parrot = () => parrot.group.position; g.music = music; g.mix = () => levels && { ctx: audio.state, height: +g.height.toFixed(2), music: +levels.music.gain.value.toFixed(2), wind: +levels.wind.gain.value.toFixed(2), desert: +levels.desert.gain.value.toFixed(2) };
 g.floor = (x, z) => floor(high, x, z, 0);
-start().catch(e => { $("go").textContent = "Не получилось открыть: " + e.message; console.error(e); });
+start().catch(e => { $("go").textContent = "Could not start: " + e.message; console.error(e); });

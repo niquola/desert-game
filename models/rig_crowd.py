@@ -7,7 +7,9 @@ from mathutils.kdtree import KDTree
 D=__import__('os').environ.get('MODELS_DIR', __import__('os').getcwd()+'/models/'); os.makedirs(D+'crowd',exist_ok=True)
 T={'woman':(.79,.47,.84),'boy':(.73,.36,.77),'seller':(.81,.46,.86),'cowboy':(.81,.45,.86),'horseman':(.81,.46,.86),
    'hooded':(.755,.42,.79),'purple':(.70,.40,.735),'khaki':(.765,.43,.80),'traveller':(.80,.44,.85),
-   'redhead':(.79,.47,.835),'stripes':(.79,.48,.84),'bluebald':(.80,.47,.85),'terrace-man':(.82,.44,.87),'violet':(.76,.45,.81),'roof-hood':(.52,.28,.58)}
+   'redhead':(.79,.47,.835),'stripes':(.79,.48,.84),'bluebald':(.80,.47,.85),'terrace-man':(.82,.44,.87),'violet':(.76,.45,.81),'roof-hood':(.52,.28,.58),
+   'arzak':(.70,.42,.74),'xing':(.787,.49,.83),'joansson':(.78,.48,.83),'ettom':(.80,.47,.85),'kimorg':(.79,.35,.84),'domyo':(.71,.46,.74),
+   'karmel':(.79,.31,.85),'azaelle':(.79,.47,.84),'wergan':(.79,.47,.84),'egland':(.78,.49,.83),'charmaine':(.65,.37,.69)}
 if isinstance(ARGS,dict) and ARGS.get('names'): T={k:v for k,v in T.items() if k in ARGS['names']}
 out={}
 def setup(n):

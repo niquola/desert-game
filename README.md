@@ -1,6 +1,7 @@
 # Desert flight
 
 A small browser game: fly a white bird around a house in the desert, land, get off and walk, collect 12 rings.
+The house is open: go in through the blue door, up the stairs and out onto the roof. A robot parrot circles above.
 The higher you fly, the quieter the music and the louder the wind.
 
 **Play:** https://storage.googleapis.com/niquola-public/desert-game/index.html
