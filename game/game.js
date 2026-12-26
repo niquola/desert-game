@@ -1,0 +1,411 @@
+// Fly the white bird over the desert, land anywhere, get off and walk. World: world.js
+import { T, B, clamp, ease, $, renderer, scene, camera, sun, toSun, toon, part, rnd, loadModel, unpack } from "./world.js";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+const V = (x, y, z) => new T.Vector3(x, y, z), UP = V(0, 1, 0), mix = (a, b, k) => a.clone().lerp(b, k);
+const near = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt)), wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
+const STAND = 1.02, LIMIT = 135, TOP = 48;
+
+// Height maps: the highest surface in every cell (for flying), and only what is below 2 m (for walking under roofs)
+const CELL = .3, N = 1000, HALF = N * CELL / 2, high = new Float32Array(N * N), low = new Float32Array(N * N);
+const cell = (x, z) => { const i = Math.floor((x + HALF) / CELL), j = Math.floor((z + HALF) / CELL); return i < 0 || j < 0 || i >= N || j >= N ? -1 : j * N + i; };
+function rasterize(mesh) {
+    const p = mesh.geometry.attributes.position, ix = mesh.geometry.index, n = ix ? ix.count : p.count, a = V(), b = V(), c = V();
+    const get = (v, k) => v.fromBufferAttribute(p, ix ? ix.getX(k) : k).applyMatrix4(mesh.matrixWorld);
+    for (let k = 0; k < n; k += 3) {
+        get(a, k); get(b, k + 1); get(c, k + 2);
+        const m = Math.ceil(Math.max(a.distanceTo(b), b.distanceTo(c), c.distanceTo(a)) / (CELL * .7)) || 1;
+        for (let i = 0; i <= m; i++) for (let j = 0; j <= m - i; j++) {
+            const u = i / m, v = j / m, w = 1 - u - v, q = cell(a.x * w + b.x * u + c.x * v, a.z * w + b.z * u + c.z * v), y = a.y * w + b.y * u + c.y * v;
+            if (q < 0) continue; if (y > high[q]) high[q] = y; if (y < 2 && y > low[q]) low[q] = y;
+        }
+    }
+}
+const at = (map, x, z) => { const q = cell(x, z); return q < 0 ? 0 : map[q]; };
+function floor(map, x, z, r) { let h = at(map, x, z); for (let i = 0; i < 8; i++) h = Math.max(h, at(map, x + Math.cos(i * .785) * r, z + Math.sin(i * .785) * r)); return h; }
+
+// Everything that never moves becomes a few big meshes, one per material: hundreds of draw calls less
+const land = new T.Group();
+function weld() {
+    land.updateMatrixWorld(true); const groups = new Map();
+    land.traverse(o => {
+        if (!o.isMesh) return; const m = o.material, map = m.map ?? null, key = [m.type, m.color.getHexString(), m.side, map?.uuid, o.castShadow, o.receiveShadow].join();
+        const c = o.geometry.clone().applyMatrix4(o.matrixWorld); if (!c.index) c.setIndex([...Array(c.attributes.position.count).keys()]); if (!c.attributes.normal) c.computeVertexNormals();
+        for (const n of Object.keys(c.attributes)) if (n !== "position" && n !== "normal" && !(map && n === "uv")) c.deleteAttribute(n); c.morphAttributes = {};
+        if (!groups.has(key)) groups.set(key, { o, list: [] }); groups.get(key).list.push(c);
+    });
+    for (const { o, list } of groups.values()) { const merged = mergeGeometries(list); if (!merged) throw new Error("weld"); const m = new T.Mesh(merged, o.material); m.castShadow = o.castShadow; m.receiveShadow = o.receiveShadow; scene.add(m); }
+    land.removeFromParent();
+}
+
+// Rocks and arches out in the desert
+const arches = [];
+function mesa(x, z, w, h, color) {
+    const g = new T.LatheGeometry([[w, -.5], [w * .86, h * .45], [w * .92, h * .55], [w * .74, h * .93], [w * .6, h], [0, h * 1.01]].map(p => new T.Vector2(...p)), 36);
+    const p = g.attributes.position, s = rnd(0, 6); for (let i = 0; i < p.count; i++) { const a = Math.atan2(p.getZ(i), p.getX(i)), k = 1 + .1 * Math.sin(3 * a + s) + .06 * Math.sin(7 * a + s * 2); p.setX(i, p.getX(i) * k); p.setZ(i, p.getZ(i) * k); }
+    g.computeVertexNormals(); const m = part(g, toon(color), .09, land); m.position.set(x, 0, z); m.updateMatrixWorld(true); rasterize(m);
+}
+function arch(x, z, yaw, R, r, color) {
+    const g = new T.TorusGeometry(R, r, 14, 40, Math.PI), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) p.setZ(i, p.getZ(i) * (1 + .15 * Math.sin(p.getX(i) * 1.3)));
+    g.computeVertexNormals(); const m = part(g, toon(color), .09, land); m.position.set(x, -.3, z); m.rotation.y = yaw; arches.push({ x, z, yaw, R, r });
+}
+function archHit(p, pad) {                                    // a push away from the arch, or null
+    for (const a of arches) {
+        const dx = p.x - a.x, dz = p.z - a.z, c = Math.cos(a.yaw), s = Math.sin(a.yaw), lx = dx * c - dz * s, lz = dx * s + dz * c, ly = Math.max(0, p.y + .3);
+        const d = Math.hypot(lx, ly) || 1, e = d - a.R, dist = Math.hypot(e, lz);
+        if (dist < a.r + pad) { const nx = lx / d * e / dist, ny = ly / d * e / dist, nz = lz / dist; return V(nx * c + nz * s, ny, -nx * s + nz * c); }
+    }
+    return null;
+}
+const ARCH = [[46, -34, .6, 9, 2.2, "#eeb9a4"], [-52, 18, 1.4, 8, 2, "#d9a7c4"], [18, 62, -.3, 10, 2.4, "#f0c9a0"], [-30, -58, 2.4, 7.5, 1.8, "#c9a6d6"]];
+const MESA = [[70, 20, 9, 22, "#e6a89a"], [84, 34, 6, 14, "#d99aa8"], [-78, -26, 10, 26, "#c79ac0"], [-66, -40, 5, 12, "#e6a89a"], [44, 92, 8, 17, "#efbf9c"], [-40, 78, 11, 20, "#d99aa8"], [-28, 66, 4, 9, "#efbf9c"], [30, -92, 10, 28, "#c79ac0"], [46, -82, 5, 13, "#e6a89a"], [-6, -74, 3.5, 11, "#efbf9c"], [100, -50, 9, 16, "#d99aa8"], [-104, 40, 9, 18, "#e6a89a"]];
+
+// Rings: x, y, z, yaw of the axis
+const RINGS = [...ARCH.map(([x, z, yaw, R]) => [x, R * .45, z, yaw]), [-9, 3.2, 12, 1.2], [4, 5, -8.6, 1.57], [4, 14, -2, 1.2], [70, 27, 20, 0], [77.5, 8, 28, 2.4], [-34, 12, 72, 1], [38, 9, -87, .8], [2, 36, 8, 0]];
+const rings = [], gold = toon("#ffc93c");
+function placeRings() {
+    rings.splice(0).forEach(r => r.removeFromParent());
+    for (const [x, y, z, yaw] of RINGS) { const m = part(new T.TorusGeometry(2.3, .16, 10, 44), gold, .05); m.position.set(x, y, z); m.rotation.y = yaw; rings.push(m); }
+}
+let audio; function chime(all) {
+    if (!soundOn) return;
+    try {
+        audio ??= new AudioContext();
+        (all ? [523, 659, 784, 1047] : [784, 1175]).forEach((f, i) => { const o = audio.createOscillator(), g = audio.createGain(), t0 = audio.currentTime + i * .1; o.frequency.value = f; o.type = "triangle"; g.gain.setValueAtTime(.16, t0); g.gain.exponentialRampToValueAtTime(.001, t0 + .5); o.connect(g).connect(audio.destination); o.start(t0); o.stop(t0 + .5); });
+    } catch { /* no sound is fine */ }
+}
+
+// Sound: the higher you are, the quieter the music and the louder the wind. All levels go through Web Audio, iPad ignores audio.volume
+const bytes = n => Uint8Array.from(atob($(n + "-data").textContent), c => c.charCodeAt(0));
+const music = new Audio(); music.loop = true; let soundOn = true, levels = null;
+music.src = URL.createObjectURL(new Blob([bytes("music")], { type: "audio/mp4" }));
+async function windLoop(n, gain) {
+    const src = await audio.decodeAudioData(bytes(n).buffer), rate = src.sampleRate, d = src.getChannelData(0), cut = Math.round(rate * .1), fade = Math.round(rate * 1.5);
+    const len = d.length - cut * 2 - fade, buf = audio.createBuffer(1, len, rate), o = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) { const k = i / fade; o[i] = k < 1 ? d[cut + i] * Math.sqrt(k) + d[cut + len + i] * Math.sqrt(1 - k) : d[cut + i]; }   // the tail melts into the start, no seam
+    const s = audio.createBufferSource(); s.buffer = buf; s.loop = true; s.connect(gain); s.start();
+}
+function startSound() {
+    if (levels) return; audio ??= new AudioContext();
+    const gain = v => { const n = audio.createGain(); n.gain.value = v; n.connect(audio.destination); return n; };
+    levels = { music: gain(1), wind: gain(0), desert: gain(0) }; audio.createMediaElementSource(music).connect(levels.music);
+    for (const n of ["wind", "desert"]) windLoop(n, levels[n]).catch(e => console.warn(n, e.message));
+}
+function mixSound() {
+    if (!levels) return; const y = g.mode === "walk" || g.mode === "off" ? g.man.y : g.pos.y - STAND, k = g.height = clamp(y / 30);
+    for (const [n, v] of [["music", 1 - .85 * k], ["wind", Math.pow(k, .8)], ["desert", 1 - .7 * k]]) levels[n].gain.setTargetAtTime(v, audio.currentTime, .4);
+}
+function playSound() {
+    $("sound").textContent = soundOn ? "Звук: вкл" : "Звук: выкл"; $("sound").setAttribute("aria-pressed", soundOn);
+    if (soundOn && g.playing && !document.hidden) { startSound(); audio.resume(); music.play().catch(e => console.warn("music", e.message)); } else { music.pause(); audio?.suspend(); }
+}
+function toggleSound() { soundOn = !soundOn; playSound(); }
+addEventListener("visibilitychange", playSound); $("sound").onclick = () => { toggleSound(); $("sound").blur(); };
+
+// Input by key position, so the Russian layout works too
+const keys = new Set(), on = (...c) => c.some(k => keys.has(k)); let tapE = false, tapSpace = false, drag = null, dragged = 0, dragId = null;
+addEventListener("keydown", e => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (/^(Arrow|Space|Key[WASDERM]|Shift)/.test(e.code)) e.preventDefault(); else return;
+    if (!e.repeat) press(e.code); touch = false;
+});
+function press(c) { if (c === "KeyE") tapE = true; if (c === "Space") tapSpace = true; if (c === "KeyR" && g.playing) reset(); if (c === "KeyM" && g.playing) toggleSound(); keys.add(c); }
+
+// Touch: a stick on the left, buttons on the right (they press the same keys), a finger anywhere else turns the camera
+const TOUCH = navigator.maxTouchPoints > 0, stick = { x: 0, y: 0 }; let touch = TOUCH;
+const right = () => clamp((on("ArrowRight", "KeyD") ? 1 : 0) - (on("ArrowLeft", "KeyA") ? 1 : 0) + stick.x, -1, 1), up = () => clamp((on("ArrowUp", "KeyW") ? 1 : 0) - (on("ArrowDown", "KeyS") ? 1 : 0) + stick.y, -1, 1);
+{
+    const base = $("stick"), knob = base.firstElementChild; let id = null;
+    const move = e => {
+        const r = base.getBoundingClientRect(), R = r.width / 2; let x = (e.clientX - r.left - R) / (R * .8), y = -(e.clientY - r.top - R) / (R * .8); const d = Math.hypot(x, y); if (d > 1) { x /= d; y /= d; }
+        knob.style.translate = `${x * R * .6}px ${-y * R * .6}px`; const dead = v => Math.abs(v) < .15 ? 0 : Math.sign(v) * (Math.abs(v) - .15) / .85; stick.x = dead(x); stick.y = dead(y);
+    };
+    const free = () => { id = null; stick.x = stick.y = 0; knob.style.translate = "0 0"; };
+    base.addEventListener("pointerdown", e => { if (id !== null) return; id = e.pointerId; base.setPointerCapture(id); touch = true; move(e); });
+    base.addEventListener("pointermove", e => { if (e.pointerId === id) move(e); });
+    for (const n of ["pointerup", "pointercancel", "lostpointercapture"]) base.addEventListener(n, e => { if (e.pointerId === id) free(); });
+    addEventListener("blur", free);
+    for (const b of document.querySelectorAll("#pad button,#again")) {
+        b.addEventListener("pointerdown", e => { b.setPointerCapture(e.pointerId); touch = true; press(b.dataset.key); });
+        for (const n of ["pointerup", "pointercancel", "lostpointercapture"]) b.addEventListener(n, () => keys.delete(b.dataset.key));
+    }
+    for (const n of ["contextmenu", "gesturestart", "dblclick"]) addEventListener(n, e => e.preventDefault(), { passive: false });
+}
+function buttons() {
+    const show = TOUCH && g.playing; for (const n of ["stick", "pad", "again"]) $(n).hidden = !show; if (!show) return;
+    const set = (n, text) => { const b = $(n); if (b.textContent !== text) b.textContent = text; if (b.hidden !== !text) { b.hidden = !text; if (!text) keys.delete(b.dataset.key); } };
+    const near_ = g.mode === "walk" && g.man.distanceTo(g.pos) < 3.6;
+    set("b-main", g.mode === "fly" ? "Быстрее" : g.mode === "stand" ? "Взлететь" : g.mode === "walk" ? "Прыжок" : "");
+    set("b-slow", g.mode === "fly" ? "Садиться" : ""); set("b-e", g.mode === "stand" ? "Слезть" : near_ ? "На птицу" : "");
+}
+addEventListener("keyup", e => keys.delete(e.code)); addEventListener("blur", () => keys.clear());
+const el = renderer.domElement;
+el.addEventListener("pointerdown", e => { if (drag) return; dragId = e.pointerId; drag = [e.clientX, e.clientY]; el.setPointerCapture(e.pointerId); });
+el.addEventListener("pointermove", e => { if (!drag || e.pointerId !== dragId) return; g.camYaw -= (e.clientX - drag[0]) * .006; g.camPitch = clamp(g.camPitch + (e.clientY - drag[1]) * .005, -.35, 1.2); drag = [e.clientX, e.clientY]; dragged = 1.2; });
+for (const n of ["pointerup", "pointercancel"]) el.addEventListener(n, e => { if (e.pointerId === dragId) drag = null; });
+
+const g = window.game = { playing: false, mode: "stand", pos: V(), yaw: 0, pitch: 0, bank: 0, turn: 0, speed: 0, power: 0, beat: 0, fold: 1, down: 1, phase: 0, camYaw: 0, camPitch: .22, camDist: 8, time: 0, got: 0, k: 0, man: V(), manYaw: 0, vy: 0, walk: 0, step: 0, air: false, note: "", noteT: 0 };
+let bird, legs = [], puffs = [], rider, arrow;
+function reset() {
+    Object.assign(g, { mode: "stand", yaw: Math.PI / 2 + .1, pitch: 0, bank: 0, turn: 0, speed: 0, power: 0, fold: 1, down: 1, time: 0, got: 0, noteT: 0 });
+    const p = B(-15, -11, 0); g.pos.set(p.x, floor(high, p.x, p.z, .5) + STAND, p.z); g.camYaw = g.yaw; g.camPitch = .22; placeRings();
+}
+const say = (s, t = 2.5) => { g.note = s; g.noteT = t; };
+const fwd = () => V(Math.sin(g.yaw), 0, Math.cos(g.yaw)), left = () => V(Math.cos(g.yaw), 0, -Math.sin(g.yaw));
+function puff(p) { puffs.forEach((m, i) => { const a = i / puffs.length * 6.283; m.userData = { t: 0, a, p: p.clone() }; }); }
+
+function fly(dt) {
+    const ix = -right(), iy = up();
+    const fast = on("Space"), slow = on("ShiftLeft", "ShiftRight"); g.power = Math.max(0, g.power - dt);
+    let want = ix * (slow ? 1.9 : 1.45);
+    if (Math.hypot(g.pos.x, g.pos.z) > LIMIT) { const home = wrap(Math.atan2(-g.pos.x, -g.pos.z) - g.yaw); if (Math.abs(home) > .5) want = Math.sign(home) * 1.6; say("Дальше только пустыня, птица разворачивается"); }
+    g.turn = near(g.turn, want, 3.5, dt); g.yaw += g.turn * dt;
+    let climb = g.power > 0 ? .5 : iy * .7; if (slow && iy <= 0) climb = -.3; if (g.pos.y > TOP) climb = Math.min(climb, -.1);
+    g.pitch = near(g.pitch, climb, 2.8, dt); g.speed = near(g.speed, (slow ? 4.5 : fast ? 18 : 10) - g.pitch * 5, slow ? 2 : 1.3, dt);
+    const next = g.pos.clone().addScaledVector(fwd(), Math.cos(g.pitch) * g.speed * dt); next.y += Math.sin(g.pitch) * g.speed * dt;
+    const hit = archHit(next, .8), h = floor(high, next.x, next.z, .55) + STAND;
+    if (hit) bump(hit, dt);
+    else if (next.y < h) {
+        if (h - g.pos.y < .9) {                                 // touched from above
+            next.y = h; g.pos.copy(next);
+            if (slow || iy < 0 || g.speed < 6) { g.mode = "stand"; g.speed = Math.min(g.speed, 5); puff(g.pos); } else g.pitch = Math.max(g.pitch, .08);
+        } else {                                                // a wall: turn along the free side
+            const away = V(); for (let i = 0; i < 16; i++) { const a = i * .3927, f = at(high, g.pos.x + Math.cos(a) * 1.6, g.pos.z + Math.sin(a) * 1.6) + STAND; if (f < g.pos.y) away.add(V(Math.cos(a), 0, Math.sin(a))); }
+            if (away.lengthSq() < .01) away.copy(fwd()).negate(); bump(away.normalize(), dt);
+        }
+    } else g.pos.copy(next);
+    g.bank = near(g.bank, -g.turn * .42, 5, dt);
+}
+function bump(n, dt) {
+    if (g.speed > 6) puff(g.pos);
+    g.speed = Math.max(3.5, g.speed * Math.exp(-6 * dt)); const f = V(n.x, 0, n.z);
+    if (f.lengthSq() > .05) g.yaw += wrap(Math.atan2(f.x, f.z) - g.yaw) * (1 - Math.exp(-5 * dt));
+    const p = g.pos.clone().addScaledVector(n, 5 * dt); p.y += 2.5 * dt;
+    if (p.y >= floor(high, p.x, p.z, .4) + STAND) g.pos.copy(p); else g.pos.y += 5 * dt;
+}
+function stand(dt) {
+    const ix = -right(); g.yaw += ix * 1.8 * dt; g.turn = 0;
+    g.speed *= Math.exp(-4 * dt); const n = g.pos.clone().addScaledVector(fwd(), g.speed * dt), h = floor(high, n.x, n.z, .4) + STAND;
+    if (h - g.pos.y < .5) { g.pos.x = n.x; g.pos.z = n.z; } else g.speed = 0;
+    g.pos.y = near(g.pos.y, floor(high, g.pos.x, g.pos.z, .4) + STAND, 12, dt); g.pitch = near(g.pitch, 0, 8, dt); g.bank = near(g.bank, 0, 8, dt);
+    if (tapSpace || on("ArrowUp", "KeyW")) { g.mode = "fly"; g.speed = 6; g.power = .9; g.pos.y += .1; puff(g.pos); }
+    else if (tapE) {
+        const spot = [1, -1].map(s => g.pos.clone().addScaledVector(left(), s * 1.25).addScaledVector(fwd(), .4)).find(p => { p.y = manFloor(p.x, p.z, g.pos.y - STAND); return Math.abs(p.y - (g.pos.y - STAND)) < .8; });
+        if (spot) { g.mode = "off"; g.k = 0; g.man.copy(spot); g.manYaw = g.yaw; g.vy = 0; } else say("Здесь не слезть, рядом нет места");
+    }
+}
+const manFloor = (x, z, y) => floor(y > 1.9 ? high : low, x, z, .22);
+function walk(dt) {
+    const ix = right(), iy = up();
+    const go = ix || iy, want = g.camYaw - Math.atan2(ix, iy || 0), push = Math.hypot(stick.x, stick.y), v = !go ? 0 : on("ShiftLeft", "ShiftRight") || push > .9 ? 6.5 : push ? Math.max(1.2, push * 3.4) : 2.7; g.walk = near(g.walk, v, 10, dt);
+    if (go) { g.manYaw += wrap(want - g.manYaw) * (1 - Math.exp(-10 * dt)); if (iy >= 0 && dragged <= 0) g.camYaw += wrap(g.manYaw - g.camYaw) * (1 - Math.exp(-1.1 * dt)); }
+    const d = g.walk * dt, free = (x, z) => manFloor(x, z, g.man.y) - g.man.y < .45 && Math.hypot(x, z) < LIMIT + 8 && !archHit(V(x, g.man.y + 1, z), .3);
+    const x = g.man.x + Math.sin(g.manYaw) * d, z = g.man.z + Math.cos(g.manYaw) * d;
+    if (free(x, z)) { g.man.x = x; g.man.z = z; } else if (free(x, g.man.z)) g.man.x = x; else if (free(g.man.x, z)) g.man.z = z; else g.walk = 0;
+    g.step += d; const h = manFloor(g.man.x, g.man.z, g.man.y);
+    if (tapSpace && !g.air) { g.vy = 5; g.air = true; }
+    g.vy -= 13 * dt; g.man.y += g.vy * dt; if (g.man.y <= h) { g.man.y = h; g.vy = 0; g.air = false; } else if (g.man.y - h > .3) g.air = true; else if (g.vy <= 0) { g.man.y = h; g.vy = 0; g.air = false; }
+    if (tapE) { if (g.man.distanceTo(g.pos) < 3.6) { g.mode = "on"; g.k = 1; } else say("Птица далеко, подойди к ней"); }
+}
+
+// Characters from Meshy: toon colours plus an ink outline that follows the bones
+const outline = w => { const m = new T.MeshBasicMaterial({ color: "#15101f", side: T.BackSide }); m.onBeforeCompile = s => { s.vertexShader = s.vertexShader.replace("#include <project_vertex>", `#include <project_vertex>\n
+#ifdef USE_SKINNING
+vec3 inkN = transformedNormal;
+#else
+vec3 inkN = -(normalMatrix * normal);   // three flips transformedNormal for back faces, so do we
+#endif
+mvPosition.xyz -= normalize(inkN) * ${w.toFixed(4)}; gl_Position = projectionMatrix * mvPosition;`); }; m.customProgramCacheKey = () => "ink" + w; return m; };
+function dress(root, w) {
+    const list = []; root.traverse(o => { if (o.isMesh) list.push(o); });
+    for (const o of list) {
+        o.material = toon("#ffffff", o.material.map); o.castShadow = o.receiveShadow = true; o.frustumCulled = false;
+        const h = o.isSkinnedMesh ? new T.SkinnedMesh(o.geometry, outline(w)) : new T.Mesh(o.geometry, outline(w));
+        h.position.copy(o.position); h.quaternion.copy(o.quaternion); h.scale.copy(o.scale); h.frustumCulled = false; if (o.isSkinnedMesh) h.bind(o.skeleton, o.bindMatrix); o.parent.add(h);
+    }
+    return root;
+}
+// Turns a bone by angles given in the model's own axes, starting from its rest pose
+function joints(root, names) {
+    root.updateMatrixWorld(true); const top = root.getWorldQuaternion(new T.Quaternion()).invert(), out = {};
+    for (const n of names) { const b = root.getObjectByName(n), q0 = b.quaternion.clone(), p = top.clone().multiply(b.parent.getWorldQuaternion(new T.Quaternion())), pi = p.clone().invert(), e = new T.Euler(), q = new T.Quaternion();
+        out[n] = (x, y, z, order = "YZX") => { b.quaternion.copy(pi).multiply(q.setFromEuler(e.set(x, y, z, order))).multiply(p).multiply(q0); }; }
+    return out;
+}
+const SIZE = 3.4; let wing, cape;
+function makeBird(model) {
+    bird = new T.Group(); model.scale.setScalar(SIZE); wing = joints(model, ["wing1L", "wing2L", "wing3L", "wing1R", "wing2R", "wing3R", "neck"]); bird.add(dress(model, .022)); scene.add(bird); makeReins(model);
+}
+// Reins: a strap round the beak and one long rein from it through both hands; with nobody in the saddle it lies on the neck
+const STRAP = 1.5, RP = 60, RS = 7; let reins;
+function makeReins(model) {
+    bird.updateMatrixWorld(true); const neck = model.getObjectByName("neck"), leather = toon("#7a4a2c"), v = V(), box = new T.Box3(); let skin;
+    model.traverse(o => { if (o.isSkinnedMesh && !skin) skin = o; }); const p = skin.geometry.attributes.position;
+    for (let i = 0; i < p.count; i++) { skin.getVertexPosition(i, v); bird.worldToLocal(v.applyMatrix4(skin.matrixWorld)); if (Math.abs(v.z - STRAP) < .1 && Math.abs(v.x) < .5) box.expandByPoint(v); }
+    const c = box.getCenter(V()).setZ(STRAP), r = box.getSize(V()).multiplyScalar(.5), oval = new T.CatmullRomCurve3(Array.from({ length: 20 }, (_, i) => V(Math.cos(i * .31416) * (r.x + .012), Math.sin(i * .31416) * (r.y + .012), 0)), true);
+    const strap = part(new T.TubeGeometry(oval, 40, .024, 7, true), leather, .012, bird); strap.position.copy(c);
+    const ends = [1, -1].map(k => { const m = part(new T.SphereGeometry(.045, 12, 8), gold, .012, bird); m.position.set(c.x + k * (r.x + .03), c.y, c.z); return m; });
+    bird.updateMatrixWorld(true); for (const m of [strap, ...ends]) neck.attach(m);
+    const line = part(new T.TubeGeometry(new T.LineCurve3(V(), V(0, 0, 1)), RP, .02, RS), leather, .012, bird); line.frustumCulled = line.children[0].frustumCulled = false;
+    reins = { ends, line, hands: null };
+}
+function poseReins() {
+    if (!reins.hands) reins.hands = ["Left", "Right"].map(k => scene.getObjectByName(`mixamorig${k}HandMiddle1`));
+    scene.updateMatrixWorld(true);
+    const free = g.mode === "walk" ? 1 : g.mode === "off" || g.mode === "on" ? ease(0, .35, g.k) : 0, local = o => bird.worldToLocal(o.getWorldPosition(V()));
+    const [a, d] = reins.ends.map(local), [b, c] = reins.hands.map((h, i) => local(h).lerp(V(i ? -.2 : .2, .5, .5), free)), pts = [], sag = .05 + .1 * free;
+    const run = (p, q, n, drop) => { for (let i = 0; i < n; i++) { const u = i / n, m = mix(p, q, u); m.y -= Math.sin(Math.PI * u) * drop; pts.push(m); } };
+    run(a, b, 22, sag); run(b, c, 16, .16 * (1 - free)); run(c, d, 22, sag); pts.push(d);
+    const t = V(), n = V(), m = V(), e = V();
+    for (const [mesh, r] of [[reins.line, .02], [reins.line.children[0], .029]]) {
+        const { position, normal } = mesh.geometry.attributes;
+        for (let i = 0; i <= RP; i++) {
+            t.subVectors(pts[Math.min(RP, i + 1)], pts[Math.max(0, i - 1)]).normalize(); n.crossVectors(Math.abs(t.y) > .9 ? V(1, 0, 0) : UP, t).normalize(); m.crossVectors(t, n);
+            for (let j = 0; j <= RS; j++) { const w = j / RS * 6.2832, k = i * (RS + 1) + j; e.copy(n).multiplyScalar(-Math.cos(w)).addScaledVector(m, Math.sin(w)); normal.setXYZ(k, e.x, e.y, e.z); position.setXYZ(k, pts[i].x + e.x * r, pts[i].y + e.y * r, pts[i].z + e.z * r); }
+        }
+        position.needsUpdate = normal.needsUpdate = true;
+    }
+}
+function poseBird(dt) {
+    const air = g.mode === "fly", slow = on("ShiftLeft", "ShiftRight"), low_ = air && g.pos.y - floor(high, g.pos.x, g.pos.z, .4) < 4 && (slow || g.pitch < -.1);
+    g.fold = near(g.fold, air ? 0 : g.speed > 1 ? .2 : 1, air ? 9 : 3, dt); g.down = near(g.down, !air || low_ ? 1 : 0, 5, dt);
+    g.beat = near(g.beat, !air ? 0 : on("Space") || g.power > 0 || slow ? 1 : .25 + clamp(g.pitch * 1.5), 4, dt); g.phase += dt * (4.5 + 6 * g.beat);
+    const flap = Math.sin(g.phase), late = Math.sin(g.phase - .7), later = Math.sin(g.phase - 1.3), t = performance.now() / 1000, F = g.fold, a = (.1 + .5 * g.beat) * (1 - F);
+    bird.position.copy(g.pos); bird.position.y += -flap * .13 * g.beat; bird.rotation.set(-g.pitch * .85 - (slow && air ? .25 : 0), g.yaw + (air ? 0 : Math.sin(t * 1.7) * .03), g.bank, "YXZ");
+    for (const [k, s] of [["L", 1], ["R", -1]]) {
+        wing["wing1" + k](-F * 1.0, s * F * 1.3, s * ((.1 + flap * a) * (1 - F) - F * .12)); wing["wing2" + k](0, s * F * .12, s * (late * a * .75 - .06 * (1 - F))); wing["wing3" + k](0, s * F * .1, s * (later * a * .6 - .05 * (1 - F)));
+    }
+    wing.neck(g.pitch * .35 + (air ? 0 : Math.sin(t * .9) * .05), g.turn * .16 + (air ? 0 : Math.sin(t * .53) * .22), 0);
+    legs.forEach(l => { l.rotation.x = 1.45 * (1 - g.down) - bird.rotation.x * g.down; l.scale.y = .35 + .65 * g.down; });
+    puffs.forEach((m, i) => { const u = m.userData; m.visible = !!u.p && u.t < 1; if (!m.visible) return; u.t += dt / .9; const r = .5 + 2 * Math.sqrt(u.t); m.position.set(u.p.x + Math.cos(u.a) * r, u.p.y - STAND + .15 + .3 * u.t, u.p.z + Math.sin(u.a) * r); m.scale.setScalar((.13 + .06 * (i % 3)) * Math.sin(Math.PI * clamp(u.t)) + .001); });
+}
+const SEAT = V(0, -.34, .02);                                   // where the rider's feet level is while his hips are in the saddle
+function makeRider({ scene: model, animations }) {
+    const man = new T.Group(); cape = joints(model, ["cape1", "cape2", "cape3"]); man.add(dress(model, .011)); scene.add(man);
+    const mixer = new T.AnimationMixer(model), act = {}, w = { ride: 1, idle: 0, walking: 0, running: 0 }; let wind = 0;
+    for (const n of Object.keys(w)) { act[n] = mixer.clipAction(animations.find(c => c.name === n)); act[n].play(); }
+    return dt => {
+        const k = g.mode === "walk" ? 1 : g.mode === "off" || g.mode === "on" ? ease(0, 1, g.k) : 0; bird.updateMatrixWorld(true);
+        const seat = SEAT.clone().applyMatrix4(bird.matrixWorld), q = new T.Quaternion().setFromAxisAngle(UP, g.manYaw), v = g.mode === "walk" ? g.walk : 0;
+        man.position.copy(seat).lerp(g.man, k); man.position.y += Math.sin(k * Math.PI) * .75; man.quaternion.copy(bird.quaternion).slerp(q, k);
+        const go = clamp(v / 1.2), run = clamp((v - 3.2) / 1.6), aim = { ride: 1 - k, idle: k * (1 - go), walking: k * go * (1 - run), running: k * go * run }; let sum = 0;
+        for (const n in w) { w[n] = near(w[n], aim[n], 12, dt); sum += w[n]; } for (const n in w) act[n].setEffectiveWeight(w[n] / sum);
+        act.walking.setEffectiveTimeScale(g.air ? .15 : v / 1.55); act.running.setEffectiveTimeScale(g.air ? .15 : v / 4.6); mixer.update(dt);
+        const t = performance.now() / 1000, speed = g.mode === "fly" ? g.speed : v; wind = near(wind, clamp(speed / 13), 3, dt);
+        const wave = n => Math.sin(t * (2 + 7 * wind) - n * 1.1) * (.03 + .13 * wind), sit = .5 * (1 - k);
+        cape.cape1(sit + wind * .75 + wave(0), 0, 0); cape.cape2(sit * .7 + wind * .25 + wave(1), 0, wave(2) * .3); cape.cape3(sit * .3 + wave(2) * 1.4, 0, 0);
+    };
+}
+// The people of the house, from Meshy. Places come from house.py (models/spots.json): name, x, y, z, facing, old height
+const TALL = { woman: 1.85, boy: 1.4, khaki: 2.1, seller: 1.85, pink: 2.5, horseman: 1.85, horse: 2.1, horse2: 2.1, horse3: 2.2, cowboy: 1.95, purple: 2.1, hooded: 2.1, beast: 1.35, traveller: 2.15, "roof-hood": 2.2, "roof-hood2": 2.5 };
+const FILE = { pink: "pink-v2", horse2: "horse", horse3: "horse", "roof-hood2": "roof-hood", runner2: "runner" }, COAT = { horse2: [95, 160, 190], horse3: [250, 246, 246] }, LONG = /horse\d?$|beast|runner|car/, folk = [];
+function repaint(map, [r, g, b], all) {                               // another coat for the pink horse; the dark saddle and bridle stay
+    const i = map.image, c = document.createElement("canvas"); c.width = i.width; c.height = i.height; const x = c.getContext("2d"); x.drawImage(i, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+    for (let k = 0; k < p.length; k += 4) if (all || p[k] > 150 && p[k] - p[k + 1] > 22) { const l = all ? Math.min(1.05, Math.max(p[k], p[k + 1], p[k + 2]) / 150) : Math.min(1.1, p[k] / 235); p[k] = r * l; p[k + 1] = g * l; p[k + 2] = b * l; }
+    x.putImageData(d, 0, 0); const t = map.clone(); t.source = new T.TextureSource(c); t.needsUpdate = true; return t;
+}
+function block(x, z, yaw, long, wide, top) {                     // makes a figure solid in the height maps
+    for (let a = -long; a <= long; a += .15) for (let b = -wide; b <= wide; b += .15) {
+        const q = cell(x + Math.sin(yaw) * a + Math.cos(yaw) * b, z + Math.cos(yaw) * a - Math.sin(yaw) * b); if (q < 0) continue;
+        high[q] = Math.max(high[q], top); if (top < 3) low[q] = Math.max(low[q], Math.min(top, 1.99));
+    }
+}
+async function makeFolk() {
+    const spots = JSON.parse($("spots").textContent), models = {};
+    for (const [name, x, y, z, yaw, tall] of spots) {
+        const file = FILE[name] ?? name, model = name === "roof-hood2" ? (await unpack(file + "-model")).scene : (models[file] ??= (await unpack(file + "-model", file === "roof-hood")).scene), h = TALL[name] ?? tall, root = LONG.test(name) && models[file + "used"] ? model.clone() : model; models[file + "used"] = true;
+        const names = []; root.traverse(o => { if (o.isBone) names.push(o.name); }); const bones = names.length ? joints(root, names) : null;
+        folk.push({ name, root, bones, yaw, h, x, y: z, z: -y, t: folk.length * 1.7, turn: 0 });
+    }
+    for (const f of folk) {
+        if (COAT[f.name]) f.root.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.map = repaint(o.material.map, COAT[f.name]); } });
+    }
+    for (const f of folk) if (f.name === "runner2") f.root.traverse(o => { if (o.isMesh) { o.material = o.material.clone(); o.material.map = repaint(o.material.map, [245, 155, 176], true); } });
+    for (const f of folk) {
+        const g_ = new T.Group(); f.root.scale.multiplyScalar(f.h); g_.add(dress(f.root, .011)); g_.position.set(f.x, f.y, f.z); g_.rotation.y = f.yaw; f.group = g_; scene.add(g_);
+        if (f.name === "horseman") { g_.position.y += SADDLE[1]; g_.position.x += Math.sin(f.yaw) * SADDLE[0]; g_.position.z += Math.cos(f.yaw) * SADDLE[0]; block(f.x, f.z, f.yaw, .3, .3, 2.8); }
+        else if (f.name === "car") block(f.x, f.z, f.yaw + Math.PI / 2, 2.1, .85, 1.6);
+        else if (/runner/.test(f.name)) continue;
+        else if (LONG.test(f.name)) block(f.x, f.z, f.yaw, f.h * .6, .3, f.h * .85); else block(f.x, f.z, f.yaw, .25, .25, f.y + f.h);
+    }
+}
+const SADDLE = [-.1, .8];
+function poseFolk(dt) {
+    const who = g.mode === "fly" || g.mode === "stand" ? g.pos : g.man;
+    const c = camera.position, look = camera.getWorldDirection(V());
+    for (const f of folk) {
+        const cx = f.x - c.x, cy = f.y - c.y, cz = f.z - c.z, away = Math.hypot(cx, cy, cz);   // figures out of the picture are not drawn
+        f.group.visible = away < 14 || away < 95 && cx * look.x + cy * look.y + cz * look.z > away * .35; if (!f.group.visible) continue;
+        const t = f.t += dt; if (f.name === "pink") { f.group.rotation.z = Math.sin(t * 1.3) * .035; f.group.scale.y = 1 + Math.sin(t * 2.1) * .012; continue; }
+        if (f.name === "car") continue;
+        if (f.name === "worm") { f.group.rotation.z = Math.sin(t * 2.3) * .06; f.group.scale.y = 1 + Math.sin(t * 3.1) * .03; continue; }
+        if (/runner/.test(f.name)) { f.group.position.y = f.y + Math.abs(Math.sin(t * 7)) * .12; f.group.rotation.x = Math.sin(t * 14) * .05; continue; }
+        if (!f.bones) { f.group.scale.y = 1 + Math.sin(t * 1.6) * .006; continue; }
+        const dx = who.x - f.x, dz = who.z - f.z, to = wrap(Math.atan2(dx, dz) - f.yaw), close = Math.hypot(dx, dz) < 9 && Math.abs(to) < 1.9;
+        f.turn = near(f.turn, close ? Math.max(-1, Math.min(1, to)) : Math.sin(t * .37) * .35, 3, dt);
+        const breath = Math.sin(t * 1.5), b = f.bones, ride = f.name === "horseman" ? .3 : 1;
+        b.spine(breath * .012, f.turn * .18, Math.sin(t * .6) * .018); b.head(Math.sin(t * .8) * .04, f.turn * .75, 0);
+        for (const [k, s] of [["L", 1], ["R", -1]]) { b["arm" + k](Math.sin(t * .9 + s) * .05 * ride, 0, s * (.02 + breath * .015)); b["fore" + k](-.05 * ride + Math.sin(t * .7 + s) * .05 * ride, 0, 0); }
+        if (f.name === "seller") { b.armR(-1.9 + Math.sin(t * 1.1) * .15, 0, -.25); b.foreR(-.5 + Math.sin(t * 4) * .22 * clamp(Math.sin(t * .5) * 3), 0, 0); }   // calls the customers
+    }
+}
+const look = V(); let fov = 55;
+function film(dt, snap) {
+    const onFoot = g.mode === "walk" || g.mode === "off", goal = onFoot ? g.man.clone().setY(g.man.y + 1.3) : g.pos.clone().setY(g.pos.y + 1.1); dragged = Math.max(0, drag ? 1.2 : dragged - dt);
+    if (!onFoot && !dragged) { g.camYaw += wrap(g.yaw - g.camYaw) * (1 - Math.exp(-2.6 * dt)); g.camPitch = near(g.camPitch, .22 - g.pitch * .45, 2, dt); }
+    look.lerp(goal, snap ? 1 : 1 - Math.exp(-14 * dt));
+    const back = V(-Math.sin(g.camYaw) * Math.cos(g.camPitch), Math.sin(g.camPitch), -Math.cos(g.camYaw) * Math.cos(g.camPitch)); let far = onFoot ? 5 : 8.5; const min = 2.6;
+    for (let d = min; d < far; d += .3) { const p = look.clone().addScaledVector(back, d); if (at(high, p.x, p.z) > p.y - .2 || archHit(p, .5)) { far = Math.max(min, d - .3); break; } }
+    g.camDist = snap ? far : near(g.camDist, far, far < g.camDist ? 14 : 2.5, dt); camera.position.copy(look).addScaledVector(back, g.camDist); camera.position.y = Math.max(.35, camera.position.y); camera.lookAt(look);
+    fov = near(fov, 52 + clamp((g.speed - 9) / 9) * 14, 3, dt); camera.fov = fov; camera.updateProjectionMatrix();
+    const s = onFoot ? g.man : g.pos, q = 2; sun.target.position.set(Math.round(s.x / q) * q, 0, Math.round(s.z / q) * q); sun.position.copy(toSun).multiplyScalar(60).add(sun.target.position); sun.target.updateMatrixWorld();
+}
+const clock = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`, put = (id, s) => { if ($(id).textContent !== s) $(id).textContent = s; };
+function goals(dt) {
+    if (g.got < RINGS.length) g.time += dt; let best = null, bd = 1e9; const me = g.mode === "walk" ? g.man : g.pos;
+    for (const r of rings) {
+        if (!r.visible) continue; if (r.userData.t) { r.userData.t += dt; r.scale.setScalar(1 + r.userData.t * 1.5); r.rotation.y += dt * 9; if (r.userData.t > .45) r.visible = false; continue; }
+        const d = r.position.distanceTo(me); if (d < 2.5) { r.userData.t = .001; g.got++; chime(g.got === RINGS.length); if (g.got === RINGS.length) say(`Все кольца собраны за ${clock(g.time)}! Летай сколько хочешь${touch ? "" : ", R — заново"}`, 12); } else if (d < bd) { bd = d; best = r; }
+    }
+    arrow.visible = !!best && g.mode !== "walk" && bd > 9; if (arrow.visible) { arrow.position.copy(g.pos).add(V(0, 2.9, 0)); arrow.quaternion.setFromUnitVectors(UP, best.position.clone().sub(arrow.position).normalize()); }
+    put("score", `Кольца ${g.got} из ${RINGS.length} · ${clock(g.time)}`); g.noteT -= dt;
+    put("hint", g.noteT > 0 ? g.note : touch ? (g.time > 25 ? "" : g.mode === "fly" ? "Джойстик — лететь · палец по экрану — осмотреться" : g.mode === "walk" ? "Джойстик — идти, до края — бежать" : "") : g.mode === "stand" ? "Пробел — взлететь · E — слезть" : g.mode === "walk" ? (g.man.distanceTo(g.pos) < 3.6 ? "E — залезть на птицу" : "Стрелки — идти · Shift — бегом · Пробел — прыжок") : g.time < 25 ? "Стрелки — лететь · Пробел — быстрее · Shift — садиться" : "");
+    $("hint").hidden = !$("hint").textContent;
+}
+function step(dt) {
+    if (g.playing) {
+        if (g.mode === "fly") fly(dt); else if (g.mode === "stand") stand(dt); else if (g.mode === "walk") walk(dt);
+        else { g.k += (g.mode === "off" ? dt : -dt) / .9; if (g.k >= 1 && g.mode === "off") { g.mode = "walk"; g.walk = 0; g.air = false; } if (g.k <= 0 && g.mode === "on") { g.mode = "stand"; g.speed = 0; } }
+        goals(dt); mixSound();
+    }
+    tapE = tapSpace = false; buttons(); poseBird(dt); rider(dt); poseReins(); poseFolk(dt); film(dt);
+}
+if (TOUCH) { renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); sun.shadow.mapSize.set(2048, 2048); }   // a tablet has less power
+function size() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; } addEventListener("resize", size); size();
+let last = 0; function tick(now) { const dt = Math.min(.05, (now - last) / 1000 || 0); last = now; g.frames = (g.frames ?? 0) + 1; step(dt); renderer.render(scene, camera); requestAnimationFrame(tick); }
+
+async function start() {
+    const root = await loadModel(); scene.add(root); root.updateMatrixWorld(true); root.getObjectByName("bird").removeFromParent();
+    const box = new T.Box3();
+    root.traverse(o => { if (!o.isMesh || o.material.side === T.BackSide || o.material.name === "ink") return; box.setFromObject(o); const w = box.max.x - box.min.x; if (w > 40 || (box.min.y > 4 && box.max.x < -.9 && w < 3)) return; rasterize(o); });   // not the ground, not the kite
+    makeBird((await unpack("bird-model")).scene); rider = makeRider(await unpack("rider-model"));
+    const orange = toon("#f0a03c");
+    for (const s of [-1, 1]) {
+        const l = new T.Group(); l.position.set(s * .24, -.38, -.15); bird.add(l); legs.push(l); const c = new T.CylinderGeometry(.045, .04, .62, 10); c.translate(0, -.31, 0); part(c, orange, .018, l);
+        for (const a of [-.5, 0, .5]) { const f = new T.CapsuleGeometry(.035, .26, 4, 8); f.rotateX(Math.PI / 2); f.translate(0, -.6, .14); f.rotateY(a); part(f, orange, .016, l); }
+    }
+    for (let i = 0; i < 12; i++) { const m = part(new T.SphereGeometry(1, 14, 10), new T.MeshBasicMaterial({ color: "#fff4f2", transparent: true, opacity: .8 }), 0); m.castShadow = false; puffs.push(m); }
+    MESA.forEach(m => mesa(...m)); ARCH.forEach(a => arch(...a));
+    for (let i = 0; i < 260; i++) { const a = rnd(0, 6.283), d = rnd(30, 135), s = rnd(.12, .6), m = part(new T.SphereGeometry(s, 12, 8), toon(["#f7e6e6", "#e6b8b8", "#b9c0dc"][i % 3]), .025, land); m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d); m.scale.y = .7; }
+    await makeFolk(); land.add(root); weld();
+    arrow = part(new T.ConeGeometry(.16, .6, 12), gold, .025); arrow.castShadow = false;
+    Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, far: 140 }); sun.shadow.camera.updateProjectionMatrix();
+    reset(); poseBird(.01); film(0, true); $("go").disabled = false; $("go").textContent = "Лететь"; requestAnimationFrame(tick);
+    $("go").onclick = () => { $("menu").hidden = true; $("score").hidden = $("hint").hidden = false; g.playing = true; $("sound").hidden = false; try { playSound(); } catch (e) { console.warn("sound", e.message); } keys.clear(); $("go").blur(); window.focus(); };
+}
+g.dev = { renderer, sun, step, scene, camera };
+g.info = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles });
+g.folk = folk; g.music = music; g.mix = () => levels && { ctx: audio.state, height: +g.height.toFixed(2), music: +levels.music.gain.value.toFixed(2), wind: +levels.wind.gain.value.toFixed(2), desert: +levels.desert.gain.value.toFixed(2) };
+g.floor = (x, z) => floor(high, x, z, 0);
+start().catch(e => { $("go").textContent = "Не получилось открыть: " + e.message; console.error(e); });
