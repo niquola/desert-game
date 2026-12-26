@@ -1,0 +1,30 @@
+// Plays the game with real key events in headless Chrome and prints what happened
+const dir = import.meta.dir, port = 9378;
+const chrome = Bun.spawn(["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", `--remote-debugging-port=${port}`, "--user-data-dir=/tmp/chr-game", "--use-angle=metal", "--window-size=960,640", "about:blank"], { stderr: "ignore", stdout: "ignore" });
+try {
+    let tabs: any; for (let i = 0; i < 50 && !tabs; i++) { await Bun.sleep(200); tabs = await fetch(`http://127.0.0.1:${port}/json`).then(r => r.json()).catch(() => null); }
+    const ws = new WebSocket(tabs.find((t: any) => t.type === "page").webSocketDebuggerUrl); await new Promise(r => ws.onopen = r);
+    let id = 0, n = 0; const wait = new Map<number, any>();
+    ws.onmessage = e => { const m = JSON.parse(String(e.data)); if (m.id) wait.get(m.id)?.(m.result ?? m.error); else if (/exceptionThrown|consoleAPICalled/.test(m.method)) console.log("page:", JSON.stringify(m.params).slice(0, 500)); };
+    const cdp = (method: string, params = {}) => new Promise<any>(r => { wait.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
+    const js = async (e: string) => { const r = await cdp("Runtime.evaluate", { expression: e, returnByValue: true }); if (r.exceptionDetails) console.log("ERR", JSON.stringify(r.exceptionDetails).slice(0, 400)); return r.result?.value; };
+    const key = (type: string, code: string) => cdp("Input.dispatchKeyEvent", { type, code, key: code });
+    const hold = async (codes: string[], s: number) => { for (const c of codes) await key("keyDown", c); await Bun.sleep(s * 1000); for (const c of codes) await key("keyUp", c); };
+    const state = async (l: string) => { console.log(l, await js(`JSON.stringify({mode:game.mode,p:game.pos.toArray().map(x=>+x.toFixed(1)),f:+game.floor(game.pos.x,game.pos.z).toFixed(1),sp:+game.speed.toFixed(1),man:game.man.toArray().map(x=>+x.toFixed(1)),got:game.got,fr:game.frames})`)); const s = await cdp("Page.captureScreenshot", { format: "png" }); await Bun.write(`/tmp/game-${n++}.png`, Buffer.from(s.data, "base64")); };
+    const put = (x: number, y: number, z: number, yaw: number) => js(`game.mode="fly";game.pos.set(${x},${y},${z});game.yaw=game.camYaw=${yaw};game.speed=10;game.pitch=0;game.turn=0;1`);
+    await cdp("Runtime.enable"); await cdp("Page.enable"); await cdp("Page.navigate", { url: `file://${dir}/game.html` });
+    for (let i = 0; i < 60 && !(await js(`document.getElementById("go")?.matches(":enabled")`)); i++) await Bun.sleep(250);
+    await Bun.sleep(500); await state("menu"); await js(`document.getElementById("go").click()`);
+    const go = async (name: string, pts: number[][]) => {           // walks through points (Blender x, y) with the real walk code: aims the camera, holds W
+        for (const [x, y] of pts) {
+            await key("keyDown", "KeyW"); let ok = false;
+            for (let i = 0; i < 80; i++) { const d = await js(`(()=>{const dx=${x}-game.man.x,dz=${-y!}-game.man.z;game.camYaw=Math.atan2(dx,dz);return Math.hypot(dx,dz)})()`); if (d < .22) { ok = true; break; } await Bun.sleep(50); }
+            await key("keyUp", "KeyW"); if (!ok) console.log("STUCK before", x, y);
+        }
+        await Bun.sleep(400); await state(name);
+    };
+    console.log("track", await js("JSON.stringify(game.track)")); const seen: string[] = [];
+    for (let i = 0; i < 8; i++) { seen.push(await js(`JSON.stringify(game.folk.filter(f=>/runner/.test(f.name)).map(f=>[+f.x.toFixed(1),+f.z.toFixed(1),+f.group.position.y.toFixed(2)]))`));
+        const u = await js(`(()=>{const {renderer:r,scene:s,camera:c}=game.dev,f=game.folk.find(f=>f.name===${i < 6 ? '"runner"' : '"runner2"'});game.folk.forEach(f=>f.group.visible=true);const a=f.yaw+1.45;c.near=.1;c.position.set(f.x+Math.sin(a)*2.4,.8,f.z+Math.cos(a)*2.4);c.lookAt(f.x,.45,f.z);c.fov=45;c.updateProjectionMatrix();r.render(s,c);return r.domElement.toDataURL("image/png")})()`); await Bun.write(`/tmp/dog-${i}.png`, Buffer.from(String(u).split(",")[1]!, "base64")); await Bun.sleep(130); }
+    console.log(seen.join("\n"));
+} finally { chrome.kill(); }

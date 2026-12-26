@@ -333,7 +333,7 @@ function block(x, z, yaw, long, wide, top) {                     // makes a figu
 async function makeFolk() {
     const spots = JSON.parse($("spots").textContent), models = {};
     for (const [name, x, y, z, yaw, tall] of spots) {
-        const file = FILE[name] ?? name, model = name === "roof-hood2" ? (await unpack(file + "-model")).scene : (models[file] ??= (await unpack(file + "-model", file === "roof-hood")).scene), h = TALL[name] ?? tall, root = LONG.test(name) && models[file + "used"] ? model.clone() : model; models[file + "used"] = true;
+        const file = FILE[name] ?? name, twin = name === "roof-hood2" || name === "runner2", model = twin ? (await unpack(file + "-model")).scene : (models[file] ??= (await unpack(file + "-model", file === "roof-hood" || file === "runner")).scene), h = TALL[name] ?? tall, root = !twin && LONG.test(name) && models[file + "used"] ? model.clone() : model; models[file + "used"] = true;
         const names = []; root.traverse(o => { if (o.isBone) names.push(o.name); }); const bones = names.length ? joints(root, names) : null;
         folk.push({ name, root, bones, yaw, h, x, y: z, z: -y, t: folk.length * 1.7, turn: 0 });
     }
@@ -359,7 +359,7 @@ function poseFolk(dt) {
         const t = f.t += dt; if (f.name === "pink") { f.group.rotation.z = Math.sin(t * 1.3) * .035; f.group.scale.y = 1 + Math.sin(t * 2.1) * .012; continue; }
         if (f.name === "car") continue;
         if (f.name === "worm") { f.group.rotation.z = Math.sin(t * 2.3) * .06; f.group.scale.y = 1 + Math.sin(t * 3.1) * .03; continue; }
-        if (/runner/.test(f.name)) { f.group.position.y = f.y + Math.abs(Math.sin(t * 7)) * .12; f.group.rotation.x = Math.sin(t * 14) * .05; continue; }
+        if (/runner/.test(f.name)) continue;
         if (!f.bones) { f.group.scale.y = 1 + Math.sin(t * 1.6) * .006; continue; }
         const dx = who.x - f.x, dz = who.z - f.z, to = wrap(Math.atan2(dx, dz) - f.yaw), close = Math.hypot(dx, dz) < 9 && Math.abs(to) < 1.9;
         f.turn = near(f.turn, close ? Math.max(-1, Math.min(1, to)) : Math.sin(t * .37) * .35, 3, dt);
@@ -367,6 +367,46 @@ function poseFolk(dt) {
         b.spine(breath * .012, f.turn * .18, Math.sin(t * .6) * .018); b.head(Math.sin(t * .8) * .04, f.turn * .75, 0);
         for (const [k, s] of [["L", 1], ["R", -1]]) { b["arm" + k](Math.sin(t * .9 + s) * .05 * ride, 0, s * (.02 + breath * .015)); b["fore" + k](-.05 * ride + Math.sin(t * .7 + s) * .05 * ride, 0, 0); }
         if (f.name === "seller") { b.armR(-1.9 + Math.sin(t * 1.1) * .15, 0, -.25); b.foreR(-.5 + Math.sin(t * 4) * .22 * clamp(Math.sin(t * .5) * 3), 0, 0); }   // calls the customers
+    }
+}
+// The dogs gallop round the house. The track is the smoothest free loop in the height map, found once at the start
+let track;
+function makeTrack() {
+    const A = 160, R = 80, at_ = (a, r) => { const u = a / A * 6.28319, d = 7 + r * .3; return V(5.5 + Math.cos(u) * d * 1.2, 0, -1.5 + Math.sin(u) * d); };
+    const open = p => floor(low, p.x, p.z, .55) < .3 && !inHouse(p.x, -p.z), wide = p => open(p) && floor(low, p.x, p.z, .85) < .3, ok = Array.from({ length: A }, (_, a) => Array.from({ length: R }, (_, r) => wide(at_(a, r))));
+    let cost = Array(R).fill(0); const from = [];
+    for (let s = 0; s < A * 3; s++) {
+        const a = s % A, b = (s + 1) % A, next = Array(R).fill(1e9), prev = Array(R).fill(0);
+        for (let r = 0; r < R; r++) if (ok[b][r]) for (let d = -3; d <= 3; d++) {
+            const q = r + d; if (q < 0 || q >= R || !ok[a][q] || cost[q] >= 1e9 || !open(mix(at_(a, q), at_(b, r), .5))) continue;
+            const c = cost[q] + d * d + r * .05; if (c < next[r]) { next[r] = c; prev[r] = q; }
+        }
+        from.push(prev); cost = next;
+    }
+    let r = cost.indexOf(Math.min(...cost)); if (cost[r] >= 1e9) return console.warn("dogs: no free way round the house");
+    const rs = []; for (let s = A * 3 - 1; s >= A; s--) { if (s < A * 2) rs.unshift(r); r = from[s][r]; }
+    let d = rs.map(r => r); for (let n = 0; n < 4; n++) d = d.map((v, i) => { const w = (d[(i + A - 1) % A] + v * 2 + d[(i + 1) % A]) / 4; return wide(at_(i + 1, w)) ? w : v; });
+    track = new T.CatmullRomCurve3(d.map((v, i) => at_(i + 1, v)), true); track.arcLengthDivisions = 600; track.len = track.getLength(); g.track = { len: track.len, blocked: track.getSpacedPoints(400).filter(p => !open(p)).length };
+}
+const DOG = { runner: { lead: 0, pace: 7.4 }, runner2: { lead: 3.2, pace: 9.5 } };
+function poseDogs(dt) {
+    if (!track) return; g.run = (g.run ?? 0) + dt * 6.4;
+    for (const f of folk) {
+        const k = DOG[f.name]; if (!k) continue; const s = g.run - k.lead - Math.sin(g.run * .06) * k.lead * .35, u = ((s / track.len) % 1 + 1) % 1, p = track.getPointAt(u), q = track.getPointAt((u + .4 / track.len) % 1);
+        f.dodge ??= V(); const push = V();                                 // round the rider and the bird
+        for (const [o, r] of [[g.mode === "walk" ? g.man : g.pos, g.mode === "walk" ? 1.6 : 2.6]]) { const dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz) || 1; if (o.y < 2 && d < r + 1) push.set(dx / d, 0, dz / d).multiplyScalar(Math.max(0, r + .4 - d)); }
+        f.dodge.lerp(push, 1 - Math.exp(-6 * dt)); f.x = p.x + f.dodge.x; f.z = p.z + f.dodge.z;
+        const yaw = Math.atan2(q.x - p.x, q.z - p.z); f.lean = near(f.lean ?? 0, clamp(wrap(yaw - f.yaw) / Math.max(dt, .001) * .12, -.3, .3), 5, dt); f.yaw = yaw;
+        if (!f.group.visible) continue;
+        const b = f.bones, w = g.run / 6.4 * k.pace * 1.35 + k.lead, swing = o => .5 - .5 * Math.cos(w + o), fold = o => Math.max(0, Math.sin(w + o)), bend = swing(0);
+        b.chest(.2 * bend, 0, 0); b.hips(-.32 * bend, 0, 0); b.neck(-.15 * bend, 0, 0); b.head(-.05 - .1 * bend, 0, 0); b.tail(.15 + .25 * Math.sin(w), Math.sin(w * .5) * .15, 0); b.tip(.2 * Math.sin(w - .8), 0, 0);
+        for (const [s_, o] of [["L", 0], ["R", -.45]]) {
+            b["fore" + s_](.1 + 1.5 * swing(o), 0, 0); b["foreLow" + s_](1.5 * fold(o + Math.PI) + .15 * swing(o), 0, 0);
+            b["hind" + s_](-1.45 * swing(o + .3), 0, 0); b["hindLow" + s_](1.2 * fold(o + .3), 0, 0);
+        }
+        f.ends ??= ["foreEndL", "foreEndR", "hindEndL", "hindEndR"].map(n => f.root.getObjectByName(n));
+        f.group.position.set(f.x, 0, f.z); f.group.rotation.set(0, f.yaw, -f.lean, "YXZ"); f.group.updateMatrixWorld(true);
+        const lowest = Math.min(...f.ends.map(e => e.getWorldPosition(push).y)); f.group.position.y = -lowest + .02 + f.h * .22 * (1 - bend) ** 2;
     }
 }
 // The robot parrot circles the house, flaps in bursts and trails its two rods
@@ -390,9 +430,10 @@ function film(dt, snap) {
     const onFoot = g.mode === "walk" || g.mode === "off", goal = onFoot ? g.man.clone().setY(g.man.y + 1.3) : g.pos.clone().setY(g.pos.y + 1.1); dragged = Math.max(0, drag ? 1.2 : dragged - dt);
     if (!onFoot && !dragged) { g.camYaw += wrap(g.yaw - g.camYaw) * (1 - Math.exp(-2.6 * dt)); g.camPitch = near(g.camPitch, .22 - g.pitch * .45, 2, dt); }
     look.lerp(goal, snap ? 1 : 1 - Math.exp(-14 * dt));
-    const back = V(-Math.sin(g.camYaw) * Math.cos(g.camPitch), Math.sin(g.camPitch), -Math.cos(g.camYaw) * Math.cos(g.camPitch)); const home = onFoot && indoors(g.man); let far = home ? 3.4 : onFoot ? 5 : 8.5; const min = home ? .2 : onFoot ? 1.4 : 2.6;
+    const back = V(-Math.sin(g.camYaw) * Math.cos(g.camPitch), Math.sin(g.camPitch), -Math.cos(g.camYaw) * Math.cos(g.camPitch)); const home = onFoot && indoors(g.man); let far = home ? 3.2 : onFoot ? 5 : 8.5; const full = far, min = home ? .2 : onFoot ? 1.4 : 2.6;
     for (let d = min; d < far; d += home ? .1 : .3) { const p = look.clone().addScaledVector(back, d); if ((onFoot ? wall(p) : at(high, p.x, p.z) > p.y - .2) || archHit(p, .5)) { far = Math.max(min, d - (home ? .2 : .3)); break; } }
-    g.camDist = snap || home && far < g.camDist ? far : near(g.camDist, far, far < g.camDist ? 14 : 2.5, dt); camera.position.copy(look).addScaledVector(back, g.camDist); (film.hero ??= scene.getObjectByName("hero")).visible = !home || g.camDist > .9; camera.position.y = Math.max(.35, camera.position.y); camera.lookAt(look);
+    const clear = far; if (home) far = full;                          // indoors the camera stays back and the wall in front of it is cut away
+    g.camDist = snap ? far : near(g.camDist, far, far < g.camDist ? 14 : 2.5, dt); camera.position.copy(look).addScaledVector(back, g.camDist); g.clear = clear; camera.near = home && clear < g.camDist ? Math.max(.1, g.camDist - clamp(clear, .6, 1.1)) : .1; camera.position.y = Math.max(.35, camera.position.y); camera.lookAt(look);
     fov = near(fov, (home ? 68 : 52) + clamp((g.speed - 9) / 9) * 14, 3, dt); camera.fov = fov; camera.updateProjectionMatrix();
     const s = onFoot ? g.man : g.pos, q = 2; sun.target.position.set(Math.round(s.x / q) * q, 0, Math.round(s.z / q) * q); sun.position.copy(toSun).multiplyScalar(60).add(sun.target.position); sun.target.updateMatrixWorld();
 }
@@ -414,7 +455,7 @@ function step(dt) {
         else { g.k += (g.mode === "off" ? dt : -dt) / .9; if (g.k >= 1 && g.mode === "off") { g.mode = "walk"; g.walk = 0; g.air = false; } if (g.k <= 0 && g.mode === "on") { g.mode = "stand"; g.speed = 0; } }
         goals(dt); mixSound();
     }
-    tapE = tapSpace = false; buttons(); poseBird(dt); rider(dt); poseReins(); poseFolk(dt); poseParrot(dt); film(dt);
+    tapE = tapSpace = false; buttons(); poseBird(dt); rider(dt); poseReins(); poseFolk(dt); poseDogs(dt); poseParrot(dt); film(dt);
 }
 if (TOUCH) { renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); sun.shadow.mapSize.set(2048, 2048); }   // a tablet has less power
 function size() { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; } addEventListener("resize", size); size();
@@ -433,7 +474,7 @@ async function start() {
     for (let i = 0; i < 12; i++) { const m = part(new T.SphereGeometry(1, 14, 10), new T.MeshBasicMaterial({ color: "#fff4f2", transparent: true, opacity: .8 }), 0); m.castShadow = false; puffs.push(m); }
     MESA.forEach(m => mesa(...m)); ARCH.forEach(a => arch(...a));
     for (let i = 0; i < 260; i++) { const a = rnd(0, 6.283), d = rnd(30, 135), s = rnd(.12, .6), m = part(new T.SphereGeometry(s, 12, 8), toon(["#f7e6e6", "#e6b8b8", "#b9c0dc"][i % 3]), .025, land); m.position.set(Math.cos(a) * d, 0, Math.sin(a) * d); m.scale.y = .7; }
-    await makeFolk(); await makeParrot(); land.add(root); weld();
+    await makeFolk(); makeTrack(); await makeParrot(); land.add(root); weld();
     arrow = part(new T.ConeGeometry(.16, .6, 12), gold, .025); arrow.castShadow = false;
     Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 38, bottom: -38, far: 140 }); sun.shadow.camera.updateProjectionMatrix();
     reset(); poseBird(.01); film(0, true); $("go").disabled = false; $("go").textContent = "Fly"; requestAnimationFrame(tick);
@@ -442,5 +483,5 @@ async function start() {
 g.dev = { renderer, sun, step, scene, camera };
 g.info = () => ({ calls: renderer.info.render.calls, tris: renderer.info.render.triangles });
 g.folk = folk; g.parrot = () => parrot.group.position; g.music = music; g.mix = () => levels && { ctx: audio.state, height: +g.height.toFixed(2), music: +levels.music.gain.value.toFixed(2), wind: +levels.wind.gain.value.toFixed(2), desert: +levels.desert.gain.value.toFixed(2) };
-g.floor = (x, z) => floor(high, x, z, 0);
+g.low = (x, z, r = 0) => floor(low, x, z, r); g.floor = (x, z) => floor(high, x, z, 0);
 start().catch(e => { $("go").textContent = "Could not start: " + e.message; console.error(e); });
