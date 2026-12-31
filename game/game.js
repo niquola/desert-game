@@ -62,7 +62,17 @@ const ARCH = [[46, -34, .6, 9, 2.2, "#eeb9a4"], [-52, 18, 1.4, 8, 2, "#d9a7c4"],
 const MESA = [[70, 20, 9, 22, "#e6a89a"], [84, 34, 6, 14, "#d99aa8"], [-78, -26, 10, 26, "#c79ac0"], [-66, -40, 5, 12, "#e6a89a"], [44, 92, 8, 17, "#efbf9c"], [-40, 78, 11, 20, "#d99aa8"], [-28, 66, 4, 9, "#efbf9c"], [30, -92, 10, 28, "#c79ac0"], [46, -82, 5, 13, "#e6a89a"], [-6, -74, 3.5, 11, "#efbf9c"], [100, -50, 9, 16, "#d99aa8"], [-104, 40, 9, 18, "#e6a89a"]];
 
 // Rings: x, y, z, yaw of the axis
-const RINGS = [...ARCH.map(([x, z, yaw, R]) => [x, R * .45, z, yaw]), [-9, 3.2, 12, 1.2], [4, 5, -8.6, 1.57], [4, 14, -2, 1.2], [70, 27, 20, 0], [77.5, 8, 28, 2.4], [-34, 12, 72, 1], [38, 9, -87, .8], [2, 36, 8, 0]];
+const RINGS = [...ARCH.map(([x, z, yaw, R, r]) => [x, Math.min(R * .45, (R - r - .3) / 2), z, yaw]), [-9, 3.2, 12, 1.2], [4, 5, -8.6, 1.57], [4, 14, -2, 1.2], [70, 27, 20, 0], [77.5, 8, 28, 2.4], [-34, 12, 67, 1], [39, 9, -85, 2.8], [2, 36, 8, 0]];
+// Free room round each ring, for check-rings.ts: ring — the hoop itself, way — the straight flight 12 m before and after it
+function ringRoom(list = RINGS) {
+    const room = (x, y, z) => { let m = Math.min(9, y - at(high, x, z)); for (const a of arches) { const dx = x - a.x, dz = z - a.z, c = Math.cos(a.yaw), s = Math.sin(a.yaw); m = Math.min(m, Math.hypot(Math.hypot(dx * c - dz * s, Math.max(0, y + .3)) - a.R, dx * s + dz * c) - a.r); } return +m.toFixed(2); };
+    return list.map(([x, y, z, yaw], i) => {
+        let ring = 9, way = 9; const c = Math.cos(yaw), s = Math.sin(yaw);
+        for (let k = 0; k < 48; k++) { const a = k * Math.PI / 24, u = Math.cos(a) * 2.46; ring = Math.min(ring, room(x + u * c, y + Math.sin(a) * 2.46, z - u * s)); }
+        for (let d = -12; d <= 12; d += .5) way = Math.min(way, room(x + s * d, y - .6, z + c * d));
+        return { i, x, y, z, yaw, ring, way };
+    });
+}
 const rings = [], gold = toon("#ffc93c");
 function placeRings() {
     rings.splice(0).forEach(r => r.removeFromParent());
@@ -148,7 +158,7 @@ el.addEventListener("pointerdown", e => { if (drag) return; dragId = e.pointerId
 el.addEventListener("pointermove", e => { if (!drag || e.pointerId !== dragId) return; g.camYaw -= (e.clientX - drag[0]) * .006; g.camPitch = clamp(g.camPitch + (e.clientY - drag[1]) * .005, -.35, 1.2); drag = [e.clientX, e.clientY]; dragged = 1.2; });
 for (const n of ["pointerup", "pointercancel"]) el.addEventListener(n, e => { if (e.pointerId === dragId) drag = null; });
 
-const g = window.game = { playing: false, mode: "stand", pos: V(), yaw: 0, pitch: 0, bank: 0, turn: 0, speed: 0, power: 0, beat: 0, fold: 1, down: 1, phase: 0, camYaw: 0, camPitch: .22, camDist: 8, time: 0, got: 0, k: 0, man: V(), manYaw: 0, vy: 0, walk: 0, step: 0, air: false, note: "", noteT: 0 };
+const g = window.game = { ringRoom, playing: false, mode: "stand", pos: V(), yaw: 0, pitch: 0, bank: 0, turn: 0, speed: 0, power: 0, beat: 0, fold: 1, down: 1, phase: 0, camYaw: 0, camPitch: .22, camDist: 8, time: 0, got: 0, k: 0, man: V(), manYaw: 0, vy: 0, walk: 0, step: 0, air: false, note: "", noteT: 0 };
 let bird, legs = [], puffs = [], rider, arrow;
 function reset() {
     Object.assign(g, { mode: "stand", yaw: Math.PI / 2 + .1, pitch: 0, bank: 0, turn: 0, speed: 0, power: 0, fold: 1, down: 1, time: 0, got: 0, noteT: 0 });
